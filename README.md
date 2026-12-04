@@ -1,6 +1,8 @@
 # ketsuro
 
-冷えた麦茶のグラスの結露。曇りの中で粒が育ち、となりの粒とつながって重くなると、下の粒を拾いながら流れ落ちて、曇りに透明な道を残す。指でなぞると曇りが拭われる。
+English | [日本語](README.ja.md)
+
+Condensation on a cold glass of barley tea. Droplets grow in the fog on the glass; when one joins its neighbour and grows heavy, it runs down, picking up the drops below, and leaves a clear trail through the fog. Run a finger over the glass to wipe the fog away.
 
 https://dotty-little-studio.github.io/ketsuro/
 
