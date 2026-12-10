@@ -58,7 +58,7 @@ The [kokedama identity record](checks/kokedama-identity.txt) compares decoded 10
 
 In the [pane recording](../../days/2026-12-04-ketsuro/try-water/out/loop-1080x1080.mp4), the initial union occurs at 1.4625 s. The run begins at 1.4667 s and collects seven beads before reaching the lower rim at 5.825 s. The cleared path is 84.5 mm. The opening pair has a subpixel gap in projection at 1080, so a connected-component gauge may measure both together until the merge. The overlap test uses their individual posed contact surfaces. [Tracking sheet](../../days/2026-12-04-ketsuro/try-water/shots/run.jpg) · [Run measurements](../../days/2026-12-04-ketsuro/try-water/shots/run-track.json) · [Pane events](../../days/2026-12-04-ketsuro/try-water/shots/events.txt)
 
-Adam Chernick's Tension and Cocoon optics retain their [MIT notice](Codevember-acher249-LICENSE.txt). The display transform adapted from mrdoob's Erosion and Spore retains its [MIT notice](Erosion-LICENSE.txt).
+Adam Chernick's Tension and Cocoon optics retain their [MIT notice](../../licenses/Codevember-acher249-LICENSE.txt). The display transform adapted from mrdoob's Erosion and Spore retains its [MIT notice](../../licenses/Erosion-LICENSE.txt).
 
 
 ## Curved condensation surfaces

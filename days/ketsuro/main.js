@@ -1,8 +1,9 @@
 import {run} from '/shared/runtime.js';
 import {createWater,waterPhysics,glass,filmResolve} from '/shared/water/index.js';
-import {attribute,float,mix,positionWorld,renderOutput,texture,uniform,vec2,vec3,vec4} from 'three/tsl';
+import {attribute,cameraProjectionMatrix,float,mix,screenUV,positionWorld,normalWorld,refract,renderOutput,texture,uniform,vec2,vec3,vec4} from 'three/tsl';
 import {metres,pitch,c,chart,glassSite,sideGeometry,anchor,bottom,arcRadius,radius} from './tumbler.js';
 import {condensate} from './condensate.js';
+import {pinnedGlass} from './pinning.js';
 import {wiping} from './wipe.js';
 
 const wetGlass={...glass,flowCaps:true,contactLineSpeed:12e-6,pickupVolumeRatio:3.7/21,segments:40};
@@ -50,38 +51,126 @@ function seats(field,random,amount){
   }
   return {drops,nuclei};
 }
-// The foot images the dark interior of the room. Rays grazing the wet rim
-// see the amber base of the lamp; a rectangular diffuser appears on its top.
-// Integrate the extended shade over the entrance and exit pupils of the cap.
-function contactOptics({light,through,room,foot,shape,reflectedRoom,transmittedRoom}){
-  const xy=foot.xy,r=xy.length(),edge=r.smoothstep(.55,.95);
-  const heel=positionWorld.y.negate().smoothstep(.59,.88);
-  const inner=mix(through,room,heel.mul(.76)).mul(.42).mul(float(1).sub(r.smoothstep(.77,.96).mul(.42)));
-  const lowAngle=positionWorld.x.mul(.26).add(.28);
-  const deflection=xy.y.add(xy.x.mul(lowAngle));
-  const bottom=deflection.negate().smoothstep(.20,.95);
-  const arc=r.sub(.868).div(.155).pow2().negate().exp().mul(bottom.pow(2));
-  const filament=r.sub(.937).div(.031).pow2().negate().exp().mul(bottom.pow(3));
-  const shoulder=xy.x.add(positionWorld.x.mul(.16)).add(.44).abs().sub(.39).abs().div(.19).pow2().negate().exp();
-  const rim=vec3(1,.38,.051).mul(arc.mul(.39).add(filament.mul(.70)).mul(float(.58).add(shoulder.mul(1.75))))
-    .add(vec3(1,.75,.42).mul(shoulder.mul(filament).mul(2.15)));
-  const pane=vec2(xy.x.add(xy.y.mul(.56)).add(.10).add(positionWorld.x.mul(.35)),xy.y.sub(xy.x.mul(.14)).sub(.73).sub(positionWorld.x.mul(.064)));
-  const rect=pane.x.abs().div(.33).max(pane.y.abs().div(.10));
-  const panel=float(1).sub(rect.smoothstep(.62,1.30)).mul(r.smoothstep(.35,.79));
-  const cap=inner.add(rim).add(transmittedRoom.mul(.17)).add(reflectedRoom.mul(.38)).add(vec3(.38,.28,.19).mul(panel.mul(.23)))
-    .add(vec3(.16,.057,.013).mul(edge.mul(.24)));
-  return mix(cap,light,shape.smoothstep(.08,.85));
+// The contact layer sees finite lights. Mirrors on opposite sides of the
+// tumbler see different portions of the shade and a narrow return at right.
+function lobe(ray,p,centre,radii){
+  const v=vec3(...centre).sub(p),t=ray.dot(v).max(0);
+  const q=ray.mul(t).sub(v).div(vec3(...radii));
+  return q.dot(q);
 }
 function roomLight(ray,p){
-  // Finite lamp and shade, sampled by the refracted ray on the far side of
-  // the tea and by the mirror ray on the camera side of the wall.
-  const beam=ray.xy.sub(vec2(-.085,.38)).add(p.xy.mul(.033));
-  const bulb=beam.div(vec2(.145,.079)).length().pow(2).negate().exp();
-  const sash=beam.sub(vec2(.10,.045)).div(vec2(.045,.12)).length().pow(2).negate().exp();
-  const shade=ray.xy.sub(vec2(-.32,.50)).div(vec2(.40,.23)).length();
-  const panel=float(1).sub(shade.smoothstep(.78,1.07));
-  return ray.z.lessThan(0).select(vec3(1,.50,.105).mul(bulb.mul(1.62).add(sash.mul(.52))),
-    vec3(.72,.57,.43).mul(panel.mul(2.8)));
+  // Soft diffuser across the room. Intersect in room coordinates rather
+  // than stamping its picture in the tangent disk of every water cap.
+  const z=ray.z.max(.06),q=p.xy.add(ray.xy.mul(float(6.8).sub(p.z).div(z)));
+  const y=q.y.sub(1.76).sub(q.x.mul(.37));
+  const shade=q.x.add(.14).add(y.mul(.83)).div(1.67).pow2().pow2().add(y.div(1.14).pow2());
+  const diffuser=shade.smoothstep(.68,1.42).oneMinus().mul(y.mul(.55).sub(q.x.mul(.29)).add(.79).clamp(.12,1.5));
+  const slat=q.x.add(.91).add(y.mul(.68)).div(.18).pow2().negate().exp();
+  const side=lobe(ray,p,[4.1,1.57,3.43],[.87,.49,1.65]);
+  const post=lobe(ray,p,[4.12,-.06,1.2],[.28,.82,.11]);
+  const sill=lobe(ray,p,[-2.9,-1.55,2.67],[.35,.83,.18]);
+  return vec3(1,.78,.59).mul(diffuser.mul(slat.mul(-.42).add(1)).mul(7.6).add(side.pow2().negate().exp().mul(5.2)))
+    .add(vec3(1,.47,.106).mul(post.negate().exp().mul(7.1).add(sill.negate().exp().mul(8.2))));
+}
+function capLight(map,wake,{foot,F,reflectedRoom,host,room,shape}){
+  const P=positionWorld,C=attribute('waterCenter','vec3');
+  // Undo the glass's pitch. Distance of the cap centre above the tapered
+  // wall is half its height. This works for the shutter instances too.
+  const axial=C.y.mul(c).add(C.z.mul(pitch));
+  const radial=vec2(C.x.add(.85),C.z.mul(c).sub(C.y.mul(pitch)));
+  const height=radial.length().sub(axial.add(.8).mul(.079).add(1.68)).max(.0001);
+  const size=height.smoothstep(.002,.016);
+  const dir=radial.normalize();
+  const W=vec3(dir.x,dir.y.mul(-pitch).sub(.079*c),dir.y.mul(c).sub(.079*pitch)).normalize();
+  const I=vec3(0,0,-1),N=normalWorld.normalize();
+  // Snell at the cap, then the locally parallel faces of the glass. The
+  // projected room already includes the dry cylinder's own deflection.
+  const inside=refract(I,N,1/1.333);
+  const ray=refract(inside,W,1.333/1.34);
+  const bare=refract(I,W,1/1.34);
+  const slope=v=>v.xy.div(v.z.negate().max(.32));
+  const offset=slope(ray).sub(slope(bare));
+  const image=P.xy.add(offset.mul(dir.y.mul(.66).add(.48)));
+  const lod=size.mul(-1.35).add(4.65).add(offset.length().mul(2));
+  const scene=texture(map,image.div(4.2).add(.5)).level(lod).rgb;
+  const r=foot.xy.length();
+  // Integrate a short, inverted image of nearby moisture. Fade its
+  // contribution before a ray would sample outside the current frame.
+  const half=vec2(cameraProjectionMatrix.element(0).x,cameraProjectionMatrix.element(1).y);
+  const border=screenUV.sub(.5).abs().mul(-2).add(1).div(half);
+  const distance=border.x.min(border.y);
+  const local=mix(host,room,distance.smoothstep(.37,.59).mul(.33));
+  const core=mix(scene,local,distance.smoothstep(.12,.29).mul(.30))
+    .mul(.70).mul(r.smoothstep(.82,1).mul(-.65).add(1));
+  // Intersect the ray with the opposite tapered wall. On the entrance
+  // surface one root is zero. At the far root, leave the tea for air.
+  const axis=vec3(0,c,pitch),up=ray.dot(axis);
+  const origin=vec3(dir.x,dir.y.mul(-pitch),dir.y.mul(c));
+  const chord=ray.dot(origin).sub(up.mul(.079)).mul(-2).mul(radial.length())
+    .div(up.pow2().mul(-1.006241).add(1).max(.01)).max(0);
+  const far=P.add(ray.mul(chord));
+  const across=origin.mul(radial.length()).add(ray.sub(axis.mul(up)).mul(chord));
+  const back=across.normalize().sub(axis.mul(.079)).normalize();
+  const outgoing=refract(ray,back.negate(),1.34);
+  const pass=outgoing.dot(outgoing).clamp();
+  // The shade has two bright vertical reveals. A finite background plane
+  // makes these drift apart or slip out of the pupil as the glass curves.
+  const lamp=far.xy.add(outgoing.xy.mul(far.z.add(3.9).max(.08).div(outgoing.z.negate().max(.28))));
+  const strip=(x,w)=>lamp.x.sub(x).div(w).pow2().negate().exp();
+  const bar=strip(-.48,.067).mul(1.45).add(strip(-1.66,.115).mul(1.94));
+  const pool=lamp.y.sub(1.83).div(1.32).pow2().negate().exp();
+  const edge=lamp.y.sub(1.29).add(lamp.x.mul(.22)).div(.12).pow2().negate().exp();
+  const diffuse=lamp.x.add(1.1).div(1.26).pow2().add(lamp.y.sub(1.46).div(1.32).pow2()).negate().exp();
+  const diff=ray.sub(bare);
+  const a=diff.x.mul(dir.y).sub(diff.z.mul(dir.x));
+  const b=diff.dot(axis);
+  const v=b.add(a.mul(P.x.mul(.46).add(.081))).add(a.pow2().mul(1.67)).add(P.y.mul(.047));
+  const rim=v.sub(.182).div(.074).pow2().negate().exp();
+  const taper=v.sub(.219).div(.009).pow2().negate().exp();
+  const gate=b.smoothstep(.016,.145);
+  const beam=pool.mul(bar).add(edge.mul(.28)).add(diffuse.mul(.29)).mul(pass);
+  // Brass catches the side of the lamp in the rear image. Its bright
+  // core resolves only in the larger pupils.
+  const glow=lamp.x.add(.84).sub(lamp.y.mul(.24)).div(size.mul(-.11).add(.18)).pow2()
+    .add(lamp.y.sub(1.82).div(.39).pow2()).negate().exp().mul(pass);
+  const focus=vec3(1,.402,.077).mul(beam).mul(gate.mul(.95).add(.05))
+    .add(vec3(1,.65,.27).mul(glow).mul(gate).mul(1.66))
+    .add(vec3(1,.369,.046).mul(rim).mul(foot.y.negate().max(0)).mul(.31))
+    .add(vec3(1,.72,.40).mul(taper).mul(gate).mul(beam.add(.34)));
+  // The liquid ends at H = -.578 in bake-room.py. A ray crossing this
+  // transition sees the rolled glass foot long before the opposite tea wall.
+  // Project the cap's differential Snell deflection onto that nearer image.
+  const heel=axial.negate().smoothstep(.365,.587).mul(size);
+  const footRay=refract(inside,W,1.333/1.52),dryFoot=refract(I,W,1/1.52);
+  const bend=slope(footRay).sub(slope(dryFoot));
+  const depth=dir.y.mul(.49).add(.27).mul(r.pow2().mul(.66).add(1));
+  const sample=P.xy.add(bend.mul(depth).mul(vec2(1.68,1.13)));
+  const source=texture(map,sample.div(4.2).add(.5)).level(r.mul(1.12).add(.45)).rgb;
+  const peak=source.r.max(source.g).max(source.b);
+  const glass=source.mul(float(.45).div(peak.oneMinus().max(.015)).max(1));
+  // One internal return from the horizontal step. The curved edge
+  // compresses the reflected light into a much smaller inverted band.
+  const stepImage=vec2(P.x.add(bend.x.mul(2.48)),P.y.mul(-.38).sub(1.361).add(bend.y.mul(1.74)));
+  const second=texture(map,stepImage.div(4.2).add(.5)).level(1.1).rgb;
+  const returnLight=second.mul(second.r.mul(1.7).add(.12));
+  const rimBand=r.sub(.927).div(.021).pow2().negate().exp();
+  const grazing=foot.x.mul(-.68).add(.39).clamp().mul(foot.y.sub(.41).mul(3.4).pow2().negate().exp());
+  const lip=vec3(1,.51,.14).mul(rimBand).mul(grazing).mul(.56);
+  const roll=glass.mul(1.24).add(returnLight.mul(1.46)).mul(r.smoothstep(.87,1).mul(-.61).add(1)).add(lip);
+  const body=mix(core.add(focus),roll.add(focus.mul(.55)),heel);
+  const lens=body.mul(F.oneMinus()).add(reflectedRoom);
+
+  // Continue the film over the uphill contact line of moving caps only.
+  // Recover the chart at this pixel on the wall, behind the convex surface.
+  const dx=P.x.add(.85);
+  const h=P.y.add(dir.y.mul(1.68).mul(pitch)).div(c);
+  const wallR=h.add(.8).mul(.079).add(1.68);
+  const H=P.y.add(wallR.pow2().sub(dx.pow2()).max(.001).sqrt().mul(pitch)).div(c);
+  const U=dx.div(H.add(.8).mul(.079).add(1.68)).clamp(-.999,.999).asin().mul(arcRadius);
+  const track=wake.profile(vec2(U,H));
+  const join=track.clear.mul(foot.y.smoothstep(.34,.93)).mul(shape.negate().smoothstep(.16,.205));
+  const film=texture(map,P.xy.div(4.2).add(.5)).level(0).rgb.mul(track.hollow.oneMinus());
+  return mix(lens,film,join).add(track.light.mul(foot.y.smoothstep(.24,.76)));
 }
 run(async ctx=>{
   const {THREE:T}=ctx,scene=new T.Scene(),camera=new T.OrthographicCamera(-1,1,1,-1,.01,20);
@@ -100,7 +189,7 @@ run(async ctx=>{
   const plate=new T.MeshBasicNodeMaterial();plate.colorNode=base;
   const room=new T.Mesh(new T.PlaneGeometry(6,6),plate);room.position.z=-1.5;scene.add(room);
   const uv=attribute('surfaceChart','vec2'),wall=new T.MeshBasicNodeMaterial();
-  let colour=amount?field.shader(uv,base):base;
+  let colour=amount?field.shader(uv,base,texture(map,positionWorld.xy.div(4.2).add(.5)).level(5).rgb):base;
   const precursorNodes=nuclei.map(d=>{
     const node=uniform(new T.Vector3(d.u,d.h,0));
     const q=uv.sub(node.xy).div(node.z.max(.00001)),rr=q.length();
@@ -111,9 +200,10 @@ run(async ctx=>{
   wall.colorNode=colour;
   scene.add(new T.Mesh(sideGeometry(),wall));
   const wipe=wiping(ctx,camera,field,physics);
-  const light={background:map,opening:float(1),toSun:new T.Vector3(-.42,.7,.4).normalize(),
+  const pins=pinnedGlass(drops,physics,wetGlass);
+  const light={pinnedCap:pins.pinnedCap,unobstructedWall:true,background:map,opening:float(1),toSun:new T.Vector3(-.42,.7,.4).normalize(),
     revealPoint:[-3,4,8],sunColor:[1,.66,.24],revealColor:[.16,.09,.04],highlightColor:[.32,.20,.09],
-    irradiance:9,nearDistance:.056,farDistance:1.85,flowCaps:true,roomRadiance:roomLight,contactOptics};
+    irradiance:9,nearDistance:.24,farDistance:.51,flowCaps:true,roomRadiance:roomLight,contactOptics:optical=>capLight(map,field.wake,optical)};
   let measured={};
   const water=createWater(ctx,{physics,drops,camera,optics,light,anchor,collide:()=>null,lowest:()=>-1.65,end:Infinity,seedClearanceMetres:.0000005,staticSurface:true,shutterIntervals:4,
     joinSite(p,site){const {u,h}=chart(p.x,p.y);return {...site,...glassSite(u,h)};},
@@ -130,7 +220,8 @@ run(async ctx=>{
         +field.recedingFilm(all,d,h,oldH,r,stretch,q);
     },
     afterPose(states){
-      field.sync(states);
+      pins.sync(states);
+      field.sync(states,wipe,ctx.clock);
       for(const [i,d] of nuclei.entries()){
         const s=states[d.id],site=s.contact??d;
         precursorNodes[i].value.set(site.u,site.h,s.stage==='nucleus'?physics.capRadius(s.main):0);
@@ -138,7 +229,7 @@ run(async ctx=>{
       measured={fingerPickup:states[0].fingerPickup??0};
     }
   });
-  if(water){scene.add(water.mesh);if(water.exposureMesh)scene.add(water.exposureMesh);wipe.attach(water);}
+  if(water){pins.bake(water.mesh.geometry);scene.add(water.mesh);if(water.exposureMesh)scene.add(water.exposureMesh);wipe.attach(water);}
   const hazeCount=field.count();
   return {scene,camera,update(){ctx.renderer.setRenderTarget(optics.plate);water?.update(ctx.clock);},
     resize(w,h){

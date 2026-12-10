@@ -33,18 +33,20 @@
 | レンダラー | three.js r187 `WebGPURenderer`、シェーダーは TSL。WebGPU 非対応の環境では WebGL 2 にフォールバックします。 |
 | ループ | フレームは時刻のみで決まります（任意の時刻にシークしても同じフレームになります）。動画は20秒・30fps。 |
 | スケール | 正方形の画面にグラスの36mm分を表示します（1080px で 1mm = 30px）。カメラの俯角は13.3°、時間は実時間です。 |
-| 曇り | GPU 上の微小な水滴が208,137個。加えて、数十個の大きな水滴を個別にシミュレーションしています。 |
-| フレーム時間 | 中央値 4.1ms、90パーセンタイル 5.3ms（1280×800、ピクセル比1、GPU の完了を待って595フレーム計測。スマートフォン相当の390×844・ピクセル比1.5でも同等）。 |
+| 曇り | 水を持つ GPU 上の微小な水滴が208,137個、水滴の間に見える光学的な水滴の層が9.6mm 四方あたり22,111個。加えて、数十個の大きな水滴を個別にシミュレーションしています。 |
+| フレーム時間 | 中央値 5.0ms、90パーセンタイル 7.4ms（1280×800、ピクセル比1、GPU の完了を待って595フレーム計測）。スマートフォン相当の390×844・ピクセル比1.5では 4.7ms / 6.6ms。 |
 | 初回描画まで | 公開ページで約1.2秒 |
-| 転送量 | 非圧縮で約1.6MB（大半は three.js） |
+| 転送量 | 非圧縮で約1.7MB（大半は three.js） |
 
 ## 技術解説
 
 ### 曇り
 
-- 曇りは、グラス表面に配置した212,048個の微小な球冠です。各水滴の中心・接触半径・有無をテクスチャの1ピクセル（RGBA）に格納し、それをぼかした被覆率マップから曇りの散乱を描画します。最初の大きな水滴が足元を空けたあとに残るのは208,137個です。
+- 曇りの水は、グラス表面に配置した212,048個の微小な球冠です。各水滴の中心・接触半径・有無をテクスチャの1ピクセル（RGBA）に格納しています。最初の大きな水滴が足元を空けたあとに残るのは208,137個です。
 - そのうち3個は凝縮で成長します。接触半径が0.24mm に達すると大きな水滴に昇格し、CPU で個別に計算します。
-- 流れる水滴は、触れた微小水滴をその体積ごと取り込みます。取り込んだ部分は空白のまま残ります。
+- 水滴の間に見えているのは、その上に重ねた光学的な水滴の層です。9.6mm 四方あたり22,111個の重ならない水滴で、直径は11.5〜263µm、ガラスの61.6%を覆います。大きさの分布は、結露（ブレスフィギュア）の実測に合わせて dN/d log r ∝ r^−1.75（体積で指数19/12、Stricker ら 2022）にしています。大きいものから先に置き、小さいものをその間に詰めるため、中くらいの水滴はこの層の中の一番大きな粒として収まります。この層は水を持ちません。
+- 曇りを通る光は、麦茶の色のまま届きます。各水滴は奥の色を少し暗くし、ぼかした部屋の光をわずかに混ぜます。上から白い膜を重ねることはしていません（ガラス上の水滴による前方散乱、Pollet & Pieters 2002）。
+- 流れる水滴は、触れた微小水滴をその体積ごと取り込みます。
 
 ### 水滴が流れ始める条件
 
@@ -54,7 +56,16 @@
 ### 流れる水滴
 
 - 速度は 3.26mm/s、キャピラリー数 Ca は約4.5×10⁻⁵ です。この速度域では、実験でも前方が丸く後方がやや細い形状になるため（Le Grand, Daerr & Limat）、その形状を再現しています。
-- 跡の幅は3.06mm（13断面の中央値）で、流れる水滴の幅の0.93倍です。Leonard & Vandewalle の実測値0.84〜1.2倍の範囲に収まっています。実物と同様に、跡の縁には小さな水滴が残ります。
+- 実際に水を取り込む幅は、流れる水滴の幅の0.9倍です。Leonard & Vandewalle の実測値0.84〜1.2倍の範囲に収まっています。
+- 描画する跡は、それより細くしています。幅は水滴の0.21倍で、水滴に向かって広がるくびれと、跡の中に残る小さな水滴があります。コンセプトアートに合わせたもので、実測の幅からは意図的に外れています。描いた線の外側は、水はすでに取り込まれていますが、曇ったままの見た目にしています。
+- グラスの厚い底に達すると、水滴は底の明暗の帯を屈折させて映します（ガラスの屈折率は1.52と仮定）。
+
+### 静止している水滴
+
+- 大きな水滴は、どれも形が異なります。接触線がどこで止められているか、どう育ってきたかから、水滴ごとに輪郭を決めています。重力で縦に伸びて下側がふくらむ形、過去の合体で残ったふくらみ、成長の向きによる傾きなどです（ElSherbini & Jacobi 2004、Ravazzoli ら 2019、Kapur & Gaskell 2007、Heima ら 2024）。体積の誤差は5×10⁻⁹以内で、縁の接触角は後退角28°と前進角40°の間に収まります。
+- 表面張力のため、静止した水滴の輪郭は滑らかです。どの部分も、水滴の半径の0.49倍より急には曲がりません。この値は、冷えたグラスの結露の写真からなぞった輪郭に合わせたものです。
+- ハイライトは描き込まず、光線を追って求めています。反射した光線は大きさのあるランプの拡散板に当たり、屈折した光線はテーパーのついた壁を通ってランプへ向かいます（水の屈折率1.333）。そのため、ハイライトの位置は水滴ごとに、曲面上の場所と形に応じて変わります。
+- 輪郭は4倍のアンチエイリアスで描き、水滴が一部だけ覆うピクセルも残しています。
 
 ### 水滴の合体
 
@@ -64,6 +75,7 @@
 ### 指で拭う
 
 - 指は幅6.19mm の指先として扱います。指の下の水は指に移り、指の前方と側方の水滴は押されます。接触・合体・流下の判定は、操作しない場合と同じ計算で行います。
+- 拭った帯からは麦茶がはっきり見えます。細い筋は指の動きの向きに沿い、帯の幅は指の速さで変わります。帯の縁の濡れたきらめきは、2秒で39%弱まります。
 - 操作しない場合、指による上乗せはちょうど0になります。そのため操作しないときのフレームは、時刻のみで決まります。
 
 ### 部屋
@@ -83,8 +95,10 @@ npm run build   # dist/ に出力
 ## ディレクトリ構成
 
 ```
-days/ketsuro/     作品本体: main.js（シーンと時間）、condensate.js（曇り）、tumbler.js（グラス）、
-                  wipe.js（指）、bake-room.py・room.webp（部屋）
+days/ketsuro/     作品本体: main.js（シーン、時間、水滴の中の光）、condensate.js（曇りの水）、
+                  breath.js（曇りの見え方と拭った筋）、pinning.js（静止した水滴の形）、
+                  wake.js（描画する跡）、tumbler.js（グラス）、wipe.js（指）、
+                  bake-room.py・room.webp（部屋）
 shared/           Dotty Daily 共通のモジュール: 時間とループのユーティリティ、シード付き乱数、録画、
                   water/（動く面の上の水滴。Dotty Daily 01 の苔玉で作成）
 index.html, assets/   ビルド済みのファイル
@@ -99,6 +113,7 @@ Dotty（[@dotty_yoso_neko](https://x.com/dotty_yoso_neko)）。コンセプト�
 ## クレジット
 
 - 水滴のシェーディング：Adam Chernick「Codevember 2026」（14 Tension、20 Cocoon）をもとにしています。MIT — https://github.com/acher249/codevember-2026 ・ [`licenses/Codevember-acher249-LICENSE.txt`](licenses/Codevember-acher249-LICENSE.txt)
+- 表示変換：mrdoob「Codevember 2026」（16 Spore、19 Erosion）をもとにしています。MIT — https://github.com/mrdoob/codevember-2026 ・ [`licenses/Erosion-LICENSE.txt`](licenses/Erosion-LICENSE.txt)
 - 時刻から絵を決めるループの設計：akella を参考にしています — https://github.com/akella/codevember-2026
 - three.js、MIT — https://github.com/mrdoob/three.js ・ [`licenses/three-LICENSE.txt`](licenses/three-LICENSE.txt)
 - Mediabunny（ブラウザー内録画、R キー）、MPL-2.0、改変なし — https://github.com/Vanilagy/mediabunny ・ [`licenses/mediabunny-LICENSE.txt`](licenses/mediabunny-LICENSE.txt)
@@ -108,9 +123,13 @@ Dotty（[@dotty_yoso_neko](https://x.com/dotty_yoso_neko)）。コンセプト�
 - 水滴がすべり始める条件：C. G. L. Furmidge, J. Colloid Sci. 17 (1962) — https://doi.org/10.1016/0095-8522(62)90011-9
 - ソーダ石灰ガラスの接触角：Sygusch & Rudolph, Appl. Surf. Sci. (2021) — https://doi.org/10.1016/j.apsusc.2021.150725
 - 流れる水滴の形状：Le Grand, Daerr & Limat, J. Fluid Mech. 541 (2005) — https://doi.org/10.1017/S0022112005006105
-- 面上での水滴の合体：Andrieu, Beysens, Nikolayev & Pomeau, J. Fluid Mech. 453 (2002) — https://doi.org/10.1017/S0022112001007121 ; Narhe, Beysens & Nikolayev, Langmuir 20 (2004) — https://doi.org/10.1021/la034991g
+- 面上での水滴の合体：Andrieu, Beysens, Nikolayev & Pomeau, J. Fluid Mech. 453 (2002) — https://doi.org/10.1017/S0022112001007121 ; Narhe, Beysens & Nikolayev, Langmuir 20 (2004) — https://doi.org/10.1021/la034991g ; Kapur & Gaskell, Phys. Rev. E 75 (2007) — https://doi.org/10.1103/PhysRevE.75.056315
 - 流れた跡の幅：Leonard & Vandewalle — https://arxiv.org/abs/2509.12736
 - 結露の成長：Beysens & Knobler — https://doi.org/10.1103/PhysRevLett.57.1433 ; Bouillant, Snoeijer & Andreotti — https://doi.org/10.1103/PhysRevFluids.10.053605
+- 結露の水滴の大きさの分布：Stricker ら, Phys. Rev. Research 4 (2022) — https://doi.org/10.1103/PhysRevResearch.4.L012019
+- ガラス上の水滴を通る光：Pollet & Pieters, Appl. Opt. 41 (2002) — https://doi.org/10.1364/AO.41.005122
+- 垂直面・斜面上の水滴：ElSherbini & Jacobi, J. Colloid Interface Sci. (2004) — https://doi.org/10.1016/j.jcis.2003.12.067 ; Ravazzoli ら, Phys. Rev. E 99 (2019) — https://doi.org/10.1103/PhysRevE.99.043105
+- 実際の表面上の接触線：Heima ら, Langmuir (2024) — https://doi.org/10.1021/acs.langmuir.4c04227
 
 ## ライセンス
 

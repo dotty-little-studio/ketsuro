@@ -54,6 +54,13 @@ class WaterSurface extends MeshBasicNodeMaterial {
       capN=vec3(nx,ny,capN.z.add(q.mul(.48).mul(ny))).normalize();
       cap=vec3(cap.x.mul(width),cap.y.sub(q.mul(.48).mul(cap.z.add(1))),cap.z);
     }
+    // A host can supply a fitted contact-line mesh for resting caps.
+    // Apply it before the temporal join and pickup transformations, with
+    // exactly the same vertex map in the mask, shading and shutter passes.
+    if(this.pinnedCap){
+      const id=this.sampledExposure?attribute('waterTag','vec2').y:attribute('waterTag','float').sub(176);
+      ({cap,capN}=this.pinnedCap({id,cap,capN,shape}));
+    }
     if(this.sessileJoins){
       // Stretch toward the contacted side in the tangent plane. The even
       // term moves the shoulder, with zero volume-weighted first moment.
@@ -97,6 +104,8 @@ class WaterSurface extends MeshBasicNodeMaterial {
 function waterMaterial(lightSource,optics,exposurePlate=null) {
   const {background,opening,toSun,revealPoint,sunColor,revealColor,highlightColor,irradiance,nearDistance,farDistance}=lightSource;
   const mat=new WaterSurface({transparent:true,depthTest:false,depthWrite:false,toneMapped:false});
+  mat.pinnedCap=lightSource.pinnedCap;
+  mat.unobstructedWall=lightSource.unobstructedWall;
   mat.sampledExposure=Boolean(exposurePlate);mat.flowCaps=lightSource.flowCaps;mat.sessileJoins=lightSource.sessileJoins;mat.localPickups=lightSource.localPickups;
   // Adam Chernick, Tension 14/dew.tsx:73–90; Cocoon 20/emerge/drops.ts:149–174 (MIT).
   // Native depth testing seats the lens in its host. Its transmitted image comes
@@ -159,7 +168,7 @@ function waterMaterial(lightSource,optics,exposurePlate=null) {
     }
   }
   if(exposurePlate){
-    const base=plate.sample(screenUV),weight=attribute('waterTag','float');
+    const base=plate.sample(screenUV),weight=mat.pinnedCap?attribute('waterTag','vec2').x:attribute('waterTag','float');
     mat.fragmentNode=vec4(light.sub(base.rgb).mul(weight),base.a.min(1).oneMinus().mul(weight));
     return mat;
   }
@@ -169,7 +178,13 @@ function waterMaterial(lightSource,optics,exposurePlate=null) {
   // Original plate alpha ranges from .14 to 1. The high bits identify the
   // bead and count its covered MSAA samples without changing the plant RGB.
   const belongs=samples.greaterThan(0).and(error.greaterThanEqual(-.2)).and(error.lessThanEqual(1.25));
-  mat.fragmentNode=vec4(optics.expose(light,float(1)).rgb,belongs.select(samples.mul(.25).min(1),0));
+  // A lens on an unobstructed wall can straddle pixels whose centre missed
+  // the single-sample depth tag. Let the canvas cover those subpixels once.
+  // Keep the owner test wherever another bead is nearer.
+  const alpha=lightSource.unobstructedWall && !optics.plate.samples
+    ? belongs.or(record.lessThanEqual(1.25)).select(1,0)
+    : belongs.select(samples.mul(.25).min(1),0);
+  mat.fragmentNode=vec4(optics.expose(light,float(1)).rgb,alpha);
   return mat;
 }
 
@@ -214,6 +229,7 @@ export function createWater(ctx,world){
   const mask=new WaterSurface({transparent:true,blending:CustomBlending,depthWrite:true,
     blendEquation:AddEquation,blendSrc:ZeroFactor,blendDst:OneFactor,
     blendEquationAlpha:AddEquation,blendSrcAlpha:OneFactor,blendDstAlpha:OneFactor});
+  mask.pinnedCap=light.pinnedCap;
   mask.flowCaps=light.flowCaps;mask.sessileJoins=sessileLight.sessileJoins;mask.localPickups=sessileLight.localPickups;
   mask.fragmentNode=vec4(0,0,0,attribute('waterTag','float').mul(8));
   if(ctx.set.matte==='water'){
@@ -494,7 +510,15 @@ export function createWater(ctx,world){
     if(key===0){
       const d=s.seat;d.primary??=point();d.primary.copy(p);d.primaryRadius=x;
     }
+    const previous=visible.length;
     const saved=part;part=key;lens(s.seat.id,p,n,x,y,z,shape,ownerPart,footprint);part=saved;
+    // A host that is rendered at a single instant can opt its attached
+    // lenses into that same pose. Never change the integration or contacts.
+    if(world.sharpContact && visible.length>previous){
+      const item=visible[previous];
+      item.site=world.sharpContact(s,key,shape);
+      item.sharp=Boolean(item.site);
+    }
   }
   let recordedInput;
   function shake(time){
@@ -549,7 +573,7 @@ export function createWater(ctx,world){
     });
     return bodies;
   });
-  return {mesh,exposureMesh:shutter?.mesh,update,shake,changedAt:motion.changedAt,invalidate:motion.reset,state:()=>{
+  return {mesh,lenses,exposureMesh:shutter?.mesh,update,shake,changedAt:motion.changedAt,invalidate:motion.reset,state:()=>{
     const result=current.map(s=>{
       const d=s.seat;
       return {id:d.id,kind:d.kind,leaf:d.leaf,contactAngle:physics.contactAngle,segments:physics.segments,metres,r:d.primaryRadius??0,

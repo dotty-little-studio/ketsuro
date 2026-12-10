@@ -70,6 +70,6 @@ export function wiping(ctx,camera,field,physics){
         if(!s.pushed){s.pushed=true;s.events=[...s.events,{t,type:'push',receiver:'glass',volume:s.main*1e9}];}
       }
   }
-  return {step,attach(w){water=w;},segments};
+  return {step,pad:fingerRadius,attach(w){water=w;},segments};
 }
 

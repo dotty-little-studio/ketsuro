@@ -2,7 +2,7 @@
 
 English | [日本語](README.ja.md)
 
-<img src="media/preview.gif" alt="Condensation on a cold glass of barley tea: a finger wipes the fog and a drop runs down" width="400">
+<img src="media/preview.gif" alt="Condensation on a cold glass of barley tea: a finger wipes the fog and drops run down" width="400">
 
 **[Open it live →](https://dotty-little-studio.github.io/ketsuro/)** · mouse or touch · WebGPU, with a WebGL fallback
 
@@ -34,18 +34,20 @@ Condensation on a cold glass of barley tea, close up: 36 mm of the glass wall, a
 | Renderer | three.js r187 `WebGPURenderer`, shaders in TSL. Falls back to WebGL 2 when WebGPU is unavailable. |
 | Loop | The picture is a function of the clock alone: seek to any time, in any order, and you get the same frame. Videos are 20 s at 30 fps. |
 | Scene scale | The square shows 36 mm of glass; 1 mm is 30 px at 1080 px. The camera looks down 13.3°. Time runs at real speed. |
-| Fog | 208,137 microscopic drops on the GPU, plus a few dozen large drops simulated one by one. |
-| Frame time | 4.1 ms median, 5.3 ms at the 90th percentile (1280 × 800, DPR 1, 595 GPU-fenced frames; the same on a 390 × 844 phone-sized view at DPR 1.5). |
+| Fog | 208,137 microscopic drops on the GPU that hold the water, a carpet of 22,111 optical footprints per 9.6 mm tile that you see between the beads, and a few dozen large drops simulated one by one. |
+| Frame time | 5.0 ms median, 7.4 ms at the 90th percentile (1280 × 800, DPR 1, 595 GPU-fenced frames); 4.7 / 6.6 ms on a 390 × 844 phone-sized view at DPR 1.5. |
 | First frame | About 1.2 s on the published page. |
-| Download | About 1.6 MB before compression, most of it three.js. |
+| Download | About 1.7 MB before compression, most of it three.js. |
 
 ## How it works
 
 ### The fog
 
-- The fog is 212,048 tiny spherical caps seeded on the glass. One RGBA texel holds a cap's centre, foot radius and occupancy, and a filtered coverage map turns them into the milky scattering of fog. 208,137 remain once the first large drops have cleared their footprints.
+- The water in the fog is 212,048 tiny spherical caps seeded on the glass. One RGBA texel holds a cap's centre, foot radius and occupancy. 208,137 remain once the first large drops have cleared their footprints.
 - Three of the caps are fed by vapour and grow. Once a cap's foot radius reaches 0.24 mm, it is promoted to a large drop and simulated on the CPU.
-- A runner that crosses the fog collects every cap it touches, by each cap's own volume, and leaves the cells it cleared empty.
+- What you see between the beads is an optical carpet laid over that layer: 22,111 non-overlapping footprints per 9.6 mm tile, 11.5–263 µm across, covering 61.6% of the glass. Their sizes follow the distribution measured for breath figures, dN/d log r ∝ r^−1.75 (an exponent of 19/12 in volume, Stricker et al. 2022). The largest are placed first and the small ones pack around them, so the medium beads sit inside the carpet as its largest members. The carpet adds no water.
+- Light reaches the camera through the fog in the tea's own colour. Each footprint dims what is behind it and mixes in a little blurred room light, instead of laying a white veil on top (forward scattering by drops on glass, Pollet & Pieters 2002).
+- A runner that crosses the fog collects every cap it touches, by each cap's own volume.
 
 ### When a drop starts to run
 
@@ -55,7 +57,16 @@ Condensation on a cold glass of barley tea, close up: 36 mm of the glass wall, a
 ### The running drop
 
 - It runs at 3.26 mm/s, a capillary number of about 4.5 × 10⁻⁵. At that speed experiments show a drop with a round nose and a slightly tapered tail (Le Grand, Daerr & Limat), and that is the shape it takes.
-- The trail it clears is 3.06 mm wide (median of 13 cross-sections), 0.93 times the drop's width, inside the 0.84–1.2 range measured by Leonard & Vandewalle. A few small beads survive on its shoulders, as they do on real glass.
+- It physically sweeps a strip 0.9 times its own width, inside the 0.84–1.2 range measured by Leonard & Vandewalle, and collects the caps in it.
+- The trail is drawn narrower than that strip: 0.21 of the head's width, with a neck that widens into the head and a few small beads left inside, as in the concept art. This is a deliberate departure from the measured width. Outside the drawn line the glass keeps the look of fog, although the water there has already been collected.
+- At the thick foot of the glass the drop refracts the foot's bright and dark bands (glass index 1.52 assumed).
+
+### Resting drops
+
+- No two large beads share a shape. Each pinned bead gets its own footprint from where its contact line is held and how it grew: elongated and fuller at the bottom under gravity, lobes left by earlier joins, growth axes at different tilts (ElSherbini & Jacobi 2004; Ravazzoli et al. 2019; Kapur & Gaskell 2007; Heima et al. 2024). The volume is kept to within 5 × 10⁻⁹, and the contact angle round the rim stays between the receding 28° and the advancing 40°.
+- Surface tension keeps a resting outline smooth: no part of it bends tighter than 0.49 times the bead's radius, a bound fitted to outlines traced from photographs of condensation on cold glass.
+- Highlights are traced, not painted. The reflected ray hits a finite lamp diffuser and the refracted ray passes through the tapered wall towards the lamp (water index 1.333), so each bead's highlight moves with its place on the curved glass and its shape.
+- Edges are antialiased at 4×, and pixels that a bead only partly covers are kept.
 
 ### Two drops becoming one
 
@@ -65,6 +76,7 @@ Condensation on a cold glass of barley tea, close up: 36 mm of the glass wall, a
 ### Wiping
 
 - The finger is a 6.19 mm pad. Water under it moves to the finger; beads beside or ahead of it are pushed. Contact, merging and running all use the same solver as the untouched glass.
+- The cleared band shows the tea clearly. Fine streaks run along the stroke, the band's width follows the finger's speed, and the wet glints on its banks fade by 39% over 2 s.
 - When nobody touches, the touch adds exactly nothing, so the untouched picture stays a function of the clock alone.
 
 ### The room
@@ -84,8 +96,10 @@ The site at the root of this repository (`index.html`, `assets/`) is a copy of `
 ## What is in this repository
 
 ```
-days/ketsuro/     the piece: main.js (scene and timing), condensate.js (fog), tumbler.js (glass),
-                  wipe.js (finger), bake-room.py and room.webp (the room)
+days/ketsuro/     the piece: main.js (scene, timing and light in the beads), condensate.js (fog water),
+                  breath.js (fog optics and wipe streaks), pinning.js (resting bead shapes),
+                  wake.js (drawn trail), tumbler.js (glass), wipe.js (finger),
+                  bake-room.py and room.webp (the room)
 shared/           the runtime shared by Dotty Daily pieces: clock and loop helpers, seeded random,
                   recording, and water/ (drops on moving surfaces, first made for Dotty Daily 01, Kokedama)
 index.html, assets/   the built site
@@ -100,6 +114,7 @@ Dotty ([@dotty_yoso_neko](https://x.com/dotty_yoso_neko)). The concept art was d
 ## Credits
 
 - Water drop shading adapted from Adam Chernick, Codevember 2026 (14 Tension, 20 Cocoon), MIT — https://github.com/acher249/codevember-2026 · [`licenses/Codevember-acher249-LICENSE.txt`](licenses/Codevember-acher249-LICENSE.txt)
+- Display transform adapted from mrdoob, Codevember 2026 (16 Spore, 19 Erosion), MIT — https://github.com/mrdoob/codevember-2026 · [`licenses/Erosion-LICENSE.txt`](licenses/Erosion-LICENSE.txt)
 - Clock-driven loop after akella — https://github.com/akella/codevember-2026
 - three.js, MIT — https://github.com/mrdoob/three.js · [`licenses/three-LICENSE.txt`](licenses/three-LICENSE.txt)
 - Mediabunny (in-browser recording, R key), MPL-2.0, unmodified — https://github.com/Vanilagy/mediabunny · [`licenses/mediabunny-LICENSE.txt`](licenses/mediabunny-LICENSE.txt)
@@ -109,9 +124,13 @@ Dotty ([@dotty_yoso_neko](https://x.com/dotty_yoso_neko)). The concept art was d
 - Sliding onset: C. G. L. Furmidge, J. Colloid Sci. 17 (1962) — https://doi.org/10.1016/0095-8522(62)90011-9
 - Contact angles of soda-lime glass: Sygusch & Rudolph, Appl. Surf. Sci. (2021) — https://doi.org/10.1016/j.apsusc.2021.150725
 - Running drop shape: Le Grand, Daerr & Limat, J. Fluid Mech. 541 (2005) — https://doi.org/10.1017/S0022112005006105
-- Coalescence on a surface: Andrieu, Beysens, Nikolayev & Pomeau, J. Fluid Mech. 453 (2002) — https://doi.org/10.1017/S0022112001007121 ; Narhe, Beysens & Nikolayev, Langmuir 20 (2004) — https://doi.org/10.1021/la034991g
+- Coalescence on a surface: Andrieu, Beysens, Nikolayev & Pomeau, J. Fluid Mech. 453 (2002) — https://doi.org/10.1017/S0022112001007121 ; Narhe, Beysens & Nikolayev, Langmuir 20 (2004) — https://doi.org/10.1021/la034991g ; Kapur & Gaskell, Phys. Rev. E 75 (2007) — https://doi.org/10.1103/PhysRevE.75.056315
 - Cleared trail width: Leonard & Vandewalle — https://arxiv.org/abs/2509.12736
 - Growth of condensing drops: Beysens & Knobler — https://doi.org/10.1103/PhysRevLett.57.1433 ; Bouillant, Snoeijer & Andreotti — https://doi.org/10.1103/PhysRevFluids.10.053605
+- Size distribution of breath figures: Stricker et al., Phys. Rev. Research 4 (2022) — https://doi.org/10.1103/PhysRevResearch.4.L012019
+- Light through drops on glass: Pollet & Pieters, Appl. Opt. 41 (2002) — https://doi.org/10.1364/AO.41.005122
+- Drops on vertical and inclined surfaces: ElSherbini & Jacobi, J. Colloid Interface Sci. (2004) — https://doi.org/10.1016/j.jcis.2003.12.067 ; Ravazzoli et al., Phys. Rev. E 99 (2019) — https://doi.org/10.1103/PhysRevE.99.043105
+- Contact lines on real surfaces: Heima et al., Langmuir (2024) — https://doi.org/10.1021/acs.langmuir.4c04227
 
 ## License
 

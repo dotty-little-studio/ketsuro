@@ -1,6 +1,8 @@
 import {DataTexture,RGBAFormat,RedFormat,LinearFilter,NearestFilter} from 'three/webgpu';
-import {texture,vec2,vec3,float,mix} from 'three/tsl';
-import {arcRadius,radius} from './tumbler.js';
+import {texture,vec2,vec3,float,mix,positionWorld} from 'three/tsl';
+import {opticalWake} from './wake.js';
+import {breathTile,fingerFilm,frost} from './breath.js';
+import {arcRadius,radius,pitch,c} from './tumbler.js';
 
 // Each texel describes a real microcap in the unrolled wall. The fragment
 // shader resolves its normal and contact boundary. Only wet tiles are touched on pickup.
@@ -102,7 +104,14 @@ export function condensate(random,physics){
           const id=base+index,pg=id>>>10,word=(id>>>5)&31,bit=1<<(id&31);
           if(pages[pg]?.[word]&bit)continue;
           if(pages===previous){pages=previous.slice();changed=new Set();}
-          if(!changed.has(pg)){pages[pg]=new Int32Array(pages[pg]??32);changed.add(pg);}
+          if(!changed.has(pg)){
+            // Second half tags liquid lifted by this finger. The stroke
+            // may leave a streak there, but never refogs an old runner.
+            const copy=new Int32Array(64);
+            if(pages[pg])copy.set(pages[pg]);
+            pages[pg]=copy;changed.add(pg);
+          }
+          if(finger)pages[pg][32+word]|=bit;
           pages[pg][word]|=bit;amount+=mass[index];
         }
       }
@@ -123,8 +132,8 @@ export function condensate(random,physics){
   }
   for(const l of layers)l.occupied=Uint8Array.from(l.mass,(_,i)=>l.data[4*i+3]);
   // Area-weighted coverage of the fine nuclei for the broad, forward-scattered
-  // image of the lamp. Filtering over four cells suppresses grid shimmer on phones.
-  const fine=layers[0],block=4,sw=Math.ceil(fine.nx/block),sh=Math.ceil(fine.ny/block);
+  // image of the lamp. Filtering over three cells suppresses grid shimmer on phones.
+  const fine=layers[0],block=3,sw=Math.ceil(fine.nx/block),sh=Math.ceil(fine.ny/block);
   const areas=new Int32Array(sw*sh),coverage=new Uint8Array(sw*sh);
   const fineArea=i=>fine.data[4*i+2]**2;
   const areaCell=i=>Math.floor((i%fine.nx)/block)+sw*Math.floor(Math.floor(i/fine.nx)/block);
@@ -133,6 +142,7 @@ export function condensate(random,physics){
   for(let j=0;j<areas.length;j++)coverage[j]=areaByte(areas[j]);
   const scatter=new DataTexture(coverage,sw,sh,RedFormat);
   scatter.minFilter=scatter.magFilter=LinearFilter;scatter.needsUpdate=true;
+  const wake=opticalWake(),atlas=breathTile(),finger=fingerFilm(fine.nx,fine.ny,u0,h0,fine.pitch);
   let uploaded=[],removed=0;
   const nucleusLayer=layers[1],precursors=[];
   function precursor(u,h,initialR,thresholdR){
@@ -142,7 +152,9 @@ export function condensate(random,physics){
     l.occupied[i]=0;l.data[4*i+3]=0;
     const seed={u:centreU,h:centreH,initialR,thresholdR};precursors.push(seed);return seed;
   }
-  function sync(states){
+  function sync(states,wipe,time){
+    finger.sync(wipe,time);
+    wake.sync(states);
     const pages=states[0]?.filmLedger??[];
     const beads=states[0]?.filmBeads;
     if(beads!==residueUpload){
@@ -155,54 +167,87 @@ export function condensate(random,physics){
       const a=pages[pg],b=uploaded[pg];if(a===b)continue;
       for(let word=0;word<32;word++){
         const current=a?.[word]??0;
-        let bits=current^(b?.[word]??0);
+        const before=b?.[word]??0;
+        const clear=current&~(a?.[32+word]??0),oldClear=before&~(b?.[32+word]??0);
+        let bits=(current^before)|(clear^oldClear);
         while(bits){
           const low=bits&-bits,bit=31-Math.clz32(low),id=pg*cellsPerPage+word*32+bit;
           const l=id<layers[1].base?layers[0]:layers[1],i=id-l.base;
           const sign=current&low?-1:1;
-          removed-=sign;
-          if(l===fine){
-            const cell=areaCell(i);areas[cell]+=sign*fineArea(i);
+          if((current^before)&low)removed-=sign;
+          if(l===fine && ((clear^oldClear)&low)){
+            const cell=areaCell(i);areas[cell]+=(clear&low?-1:1)*fineArea(i);
             coverage[cell]=areaByte(areas[cell]);
           }
           l.data[4*i+3]=sign<0?0:l.occupied[i];dirty.add(l);bits^=low;
         }
       }
     }
-    for(const layer of dirty)layer.tex.needsUpdate=true;
+    if(dirty.has(nucleusLayer))nucleusLayer.tex.needsUpdate=true;
     if(dirty.has(fine))scatter.needsUpdate=true;
     uploaded=pages;
   }
-  function shader(chart,base){
+  function shader(chart,base,blur){
+    const path=wake.profile(chart);
     const density=texture(scatter,chart.sub(vec2(u0,h0)).div(vec2(sw,sh).mul(block*fine.pitch))).r;
-    const broad=chart.x.sub(.55).div(1.7).pow2().negate().exp();
-    const warm=vec3(.248,.084,.018).mul(broad.mul(.58).add(.42));
-    let colour=base.add(warm.mul(density));
-    for(const l of layers){
+    const field=chart.sub(vec2(u0,h0)).div(vec2(fine.nx,fine.ny).mul(fine.pitch));
+    // Project the diffuser's half-vector into this meridian's tangent
+    // plane for sub-millimetre caps. Leave the breath atlas untouched.
+    const az=chart.x.div(arcRadius),si=az.sin(),co=az.cos();
+    const tangent=vec3(co,si.mul(pitch),si.mul(-c));
+    const up=vec3(si.mul(.079),co.mul(-pitch*.079).add(c),co.mul(c*.079).add(pitch));
+    const half=vec3(.27,1.60,6.8).sub(positionWorld).normalize().add(vec3(0,0,1)).normalize();
+    const source=vec2(tangent.dot(half),up.dot(half)).div(Math.sin(38*Math.PI/180));
+    const beam=vec2(si.mul(.83).sub(.29),float(-1).add(chart.y.mul(.13))).normalize();
+    const warm=chart.x.add(.20).mul(1.3).pow2().negate().exp();
+    function smallLens(q,r,w){
+      const glint=q.sub(source).length().div(w).pow2().negate().exp();
+      const bottom=q.dot(beam).clamp(0,1);
+      const band=r.sub(.82).div(.14).pow2().negate().exp().mul(bottom.pow2());
+      return base.mul(.56).add(vec3(.92,.72,.48).mul(glint.mul(.52)))
+        .add(vec3(1,.38,.055).mul(band.mul(warm.mul(.61).add(.37)).add(bottom.mul(.096))));
+    }
+    let colour;
+    {
+      const l=nucleusLayer;
       const xy=chart.sub(vec2(u0,h0)).div(l.pitch),cell=xy.floor();
       const m=texture(l.tex,cell.add(.5).div(vec2(l.nx,l.ny))).level(0);
       const q=xy.fract().sub(m.rg).div(m.b.max(.025));
       const rr=q.dot(q),aa=q.x.fwidth().add(q.y.fwidth()).mul(.6).clamp(.065,2.2);
       const covered=float(1).sub(rr.smoothstep(float(1).sub(aa),float(1).add(aa))).mul(m.a);
-      const z=float(1).sub(rr.min(1)).sqrt();
-      const gleam=q.sub(vec2(-.40,-.60)).length().mul(-4.8).exp().mul(1.75)
-        .add(q.y.negate().max(0).mul(.62)).add(z.mul(.14));
-      const lamp=chart.x.add(.20).mul(1.3).pow2().negate().exp();
-      const micro=base.mul(.47).add(vec3(.38,.147,.024).mul(gleam).mul(lamp.mul(.65).add(.68)));
-      colour=mix(colour,micro,covered.mul(l.level?.89:.72));
+      const dif=xy.fract().sub(m.rg),dist=dif.length();
+      const bend=m.b.sub(dist).abs().mul(-11).exp().mul(m.a).mul(.004);
+      const border=xy.fract().sub(.5).abs();
+      const warp=dif.div(dist.max(.001)).mul(bend).mul(border.x.max(border.y).smoothstep(.37,.5).oneMinus());
+      // The painted wake preserves the optical grain on its shoulders.
+      // The finger still clears those shoulders through its own pressure mask.
+      const veil=mix(density,density.max(.195),path.restore);
+      colour=frost(chart,base,blur,atlas.tex,finger.tex,field,veil,warp);
+      const micro=smallLens(q,dist.div(m.b.max(.025)),float(.13).add(aa.mul(.16)));
+      colour=mix(colour,micro,covered.mul(.87));
     }
     const tile=chart.sub(vec2(u0,h0)).div(residuePitch);
     const pearl=texture(residueTex,tile.floor().add(.5).div(vec2(cols,rows))).level(0);
     const f=tile.fract().sub(pearl.rg).div(pearl.b.max(.05)),dist=f.length();
     const aa=dist.fwidth().clamp(.05,.70);
     const footprint=float(1).sub(dist.smoothstep(float(1).sub(aa),float(1).add(aa))).mul(pearl.a);
-    const glint=f.sub(vec2(-.26,.49)).length().div(.25).pow2().negate().exp();
-    const lower=dist.sub(.78).div(.17).pow2().negate().exp().mul(f.y.negate().max(0));
-    return mix(colour,base.mul(.48).add(vec3(.99,.63,.32).mul(glint.mul(.86).add(lower))),footprint);
+    colour=mix(colour,smallLens(f,dist,.18),footprint.mul(path.restore.oneMinus()));
+    // Resolve the scarce pinning islands as a few small central pearls.
+    // These are visual details of receding film, never independent charges.
+    const n=path.z.div(.214),index=n.floor();
+    const offset=index.mul(3.81).sin().mul(.053).add(.038);
+    const pearlXY=vec2(path.x.add(offset),n.fract().sub(.52).mul(.214).div(path.R));
+    const q=pearlXY.div(index.mul(1.82).cos().mul(.007).add(.083));
+    const rad=q.length(),filter=rad.fwidth().clamp(.08,.85);
+    const retained=rad.smoothstep(float(1).sub(filter),float(1).add(filter)).oneMinus()
+      .mul(path.y.smoothstep(1.18,1.62)).mul(n.smoothstep(.1,.46))
+      .mul(texture(finger.tex,field).r.smoothstep(.03,.21).oneMinus());
+    const clear=mix(base.mul(path.hollow.oneMinus()),smallLens(q,rad,.18),retained);
+    return mix(colour,clear,path.clear).add(path.light);
   }
   function count(){
     return layers.reduce((a,l)=>a+l.occupied.reduce((v,x)=>v+(x?1:0),0),0);
   }
-  return {collect,recedingFilm,sync,shader,precursor,count,removed:()=>removed};
+  return {wake,collect,recedingFilm,sync,shader,precursor,count,removed:()=>removed};
 }
 

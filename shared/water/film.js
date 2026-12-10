@@ -41,6 +41,7 @@ export function filmResolve({ THREE, renderer, set }, scene, displayTransform, s
     mat.fragmentNode=vec4(vec3(coverage),1);
   }
   const finish = new THREE.QuadMesh(mat);
+  let presentation=finish;
   function finishOpaque(){
     // r187 delays opaque bundles until finishRender. Flush immediately
     // before the first transparent draw, after the wall has been drawn.
@@ -79,11 +80,14 @@ export function filmResolve({ THREE, renderer, set }, scene, displayTransform, s
     mat.vertexNode=vec4(positionGeometry.xy,0,1);
     finish.renderOrder=-1;
     finish.add(mesh);
+    // r187 disables canvas MSAA if the root is a fullscreen QuadMesh.
+    // For an exposed wall there are real silhouettes on top of the plate.
+    if(mesh.material.unobstructedWall)presentation=new THREE.Group().add(finish);
   }
   scene.onAfterRender = (_renderer, _scene, _camera, target) => {
     if (target !== plate) return;
     renderer.setRenderTarget(null);
-    if(finish.children.length)renderer.render(finish,_camera);
+    if(finish.children.length)renderer.render(presentation,_camera);
     else finish.render(renderer);
   };
   function resize(w,h) {

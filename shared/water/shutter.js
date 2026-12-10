@@ -19,7 +19,8 @@ function capture(frame,visible,time){
     frame.keys.add(lens.key);
     let pose=frame.values.get(lens.key);
     if(!pose){pose={matrix:new Matrix4(),position:new Vector3(),rotation:new Quaternion(),scale:new Vector3()};frame.values.set(lens.key,pose);}
-    pose.matrix.copy(lens.matrix);pose.shape=lens.shape;pose.footprint=lens.footprint;
+    pose.id=lens.id;pose.matrix.copy(lens.matrix);pose.shape=lens.shape;pose.footprint=lens.footprint;
+    pose.sharp=lens.sharp;
     pose.position.copy(lens.p);pose.rotation.copy(lens.rotation);pose.scale.copy(lens.scale);
   }
 }
@@ -67,10 +68,13 @@ export function waterShutter(ctx,camera,occluder,optics,geometry,capacity,materi
     if(j<rings.length-1)indices.push(a,c,d);
   }
   if((geometry.userData.radialSegments??16)===16)geo.setIndex(indices);
-  const info=new InstancedInterleavedBuffer(new Float32Array(max*5),5);
+  // The main pass can recover a seat from its depth tag. Exposure
+  // stores quadrature weights there, so opt-in cap profiles need a seat too.
+  const infoStride=material.pinnedCap?6:5;
+  const info=new InstancedInterleavedBuffer(new Float32Array(max*infoStride),infoStride);
   geo.setAttribute('waterCenter',new InterleavedBufferAttribute(info,3,0));
   geo.setAttribute('pendant',new InterleavedBufferAttribute(info,1,3));
-  geo.setAttribute('waterTag',new InterleavedBufferAttribute(info,1,4));
+  geo.setAttribute('waterTag',new InterleavedBufferAttribute(info,infoStride-4,4));
   const footStride=geometry.hasAttribute('waterPickup')?8:4;
   const fp=geometry.hasAttribute('waterFootprint')?new InstancedInterleavedBuffer(new Float32Array(max*footStride),footStride):null;
   if(footStride===8)geo.setAttribute('waterPickup',new InterleavedBufferAttribute(fp,4,4));
@@ -166,8 +170,9 @@ export function waterShutter(ctx,camera,occluder,optics,geometry,capacity,materi
       }
       if(footStride===8 && (!x?.[7]||!y?.[7]))fp.array[j*footStride+7]=x?.[7]||y?.[7]||0;
     }
-    const off=j*5;info.array[off]=e[12];info.array[off+1]=e[13];info.array[off+2]=e[14];
+    const off=j*infoStride;info.array[off]=e[12];info.array[off+1]=e[13];info.array[off+2]=e[14];
     info.array[off+3]=a.shape+(b.shape-a.shape)*f;info.array[off+4]=weight;
+    if(material.pinnedCap)info.array[off+5]=a.id;
   }
   function distance(a,b){
     if(!a||!b)return a===b?0:Infinity;
@@ -215,6 +220,9 @@ export function waterShutter(ctx,camera,occluder,optics,geometry,capacity,materi
     for(const frame of sequence)for(const key of frame.keys)keys.add(key);
     let used=0,requested=0;
     for(const key of keys){
+      // A sharp host only exists at shutter close in the depth buffer.
+      // Earlier copies of its attached water would float beside that host.
+      if(read(sequence[sequence.length-1],key)?.sharp)continue;
       let distancePx=0,peak=0,transition=false;
       for(let i=1;i<sequence.length;i++){
         const a=sequence[i-1],b=sequence[i],span=b.time-a.time;
@@ -251,7 +259,7 @@ export function waterShutter(ctx,camera,occluder,optics,geometry,capacity,materi
     if(mesh.count){
       mesh.instanceMatrix.addUpdateRange(0,mesh.count*16);mesh.instanceMatrix.needsUpdate=true;
       if(fp){fp.addUpdateRange(0,mesh.count*footStride);fp.needsUpdate=true;}
-      info.addUpdateRange(0,mesh.count*5);info.needsUpdate=true;
+      info.addUpdateRange(0,mesh.count*infoStride);info.needsUpdate=true;
     }
     return moving;
   }
