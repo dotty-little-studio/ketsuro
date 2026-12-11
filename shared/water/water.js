@@ -212,7 +212,7 @@ export function createWater(ctx,world){
     if(world.applyLoad){poseVersion++;world.applyLoad(states,time);}
   }
   const count=drops.length;
-  if(drops.some((d,i)=>d.id!==i || !(d.volume>0)))throw RangeError('Water seats need consecutive ids and positive cubic metres');
+  if(drops.some((d,i)=>d.id!==i || !(d.volume>0 || (d.dormant && d.volume===0))))throw RangeError('Water seats need consecutive ids and positive cubic metres');
   if(!count)return null;
   const sessileLight=world.joinSite?{...light,sessileJoins:true,localPickups:drops.some(d=>materialFor(d).pickupVolumeRatio>0)}:light;
   const geo=lensGeometry(physics.contactAngle,physics.segments);
@@ -247,7 +247,7 @@ export function createWater(ctx,world){
   mesh.name='Morning dew';mesh.frustumCulled=false;mesh.renderOrder=12;
   const pos=point(),normal=point(),along=point(),axis=point(),sender=point(),sn=point();
   const exposureEnabled=ctx.set.matte!=='water'&&shutterSeconds(ctx.set.shutter)>0;
-  const motion=waterMotion(drops,{surfaces,prepareSeeds,anchor,collide,applyLoad,shakeAt,lowest,end,shutter:exposureEnabled,inputTime:world.inputTime,surfaceStep:world.surfaceStep,collectFilm:world.collectFilm,joinSite:world.joinSite});
+  const motion=waterMotion(drops,{surfaces,prepareSeeds,anchor,collide,applyLoad,shakeAt,lowest,end,shutter:exposureEnabled,inputTime:world.inputTime,surfaceStep:world.surfaceStep,collectFilm:world.collectFilm,joinSite:world.joinSite,checkpointWindow:world.checkpointWindow});
   const pool=Array.from({length:8*count},()=>({matrix:new Matrix4(),p:point(),rotation:new Quaternion(),scale:point()}));
   const visible=[];
   const shutter=exposureEnabled?
@@ -370,6 +370,7 @@ export function createWater(ctx,world){
     const accepted=[],one=[],v=point();
     const clearance=Math.max(0,world.seedClearanceMetres??.00002)/metres;
     for(const s of states){
+      if(s.seat.dormant)continue;
       const d=s.seat,original=d.at.clone();let placed=false;
       for(let attempt=0;attempt<96;attempt++){
         if(attempt){

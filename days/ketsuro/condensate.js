@@ -1,5 +1,6 @@
 import {DataTexture,RGBAFormat,RedFormat,LinearFilter,NearestFilter} from 'three/webgpu';
 import {texture,vec2,vec3,float,mix,positionWorld} from 'three/tsl';
+import {contactPrints} from './contact-print.js';
 import {opticalWake} from './wake.js';
 import {breathTile,fingerFilm,frost} from './breath.js';
 import {arcRadius,radius,pitch,c} from './tumbler.js';
@@ -78,9 +79,10 @@ export function condensate(random,physics){
   }
   // The depletion state is checkpointed with the liquid. Copy just intersected
   // bit pages. Reverse seeking never relies on what was uploaded last frame.
-  function collect(states,u,h,r,finger=false,initial=false,aspect=1,q=0){
+  function collect(states,u,h,r,finger=false,initial=false,aspect=1,q=0,time=0){
     const previous=states[0].filmLedger??[];
     let pages=previous,changed=null,amount=0;
+    const oldDates=states[0].filmDates??[];let dates=oldDates;
     const scale=arcRadius/radius(h);
     for(const l of layers){
       const {nx,ny,pitch,data,base,mass}=l;
@@ -110,13 +112,16 @@ export function condensate(random,physics){
             const copy=new Int32Array(64);
             if(pages[pg])copy.set(pages[pg]);
             pages[pg]=copy;changed.add(pg);
+            if(dates===oldDates)dates=oldDates.slice();
+            dates[pg]=oldDates[pg]?new Float32Array(oldDates[pg]):new Float32Array(1024).fill(-1);
+
           }
           if(finger)pages[pg][32+word]|=bit;
-          pages[pg][word]|=bit;amount+=mass[index];
+          pages[pg][word]|=bit;amount+=mass[index];dates[pg][id&1023]=time;
         }
       }
     }
-    if(changed)states[0].filmLedger=pages;
+    if(changed){states[0].filmLedger=pages;states[0].filmDates=dates;}
     if(finger && states[0].filmBeads?.size){
       const old=states[0].filmBeads;let next=old;
       for(const id of old.keys()){
@@ -130,6 +135,36 @@ export function condensate(random,physics){
     if(finger)states[0].fingerPickup=(states[0].fingerPickup??0)+amount;
     return amount*1e-9;
   }
+
+  function recover(states,time){
+    if(time<=20)return;
+    const root=states[0],old=root.filmLedger??[],dates=root.filmDates??[];
+    let pages=old,water=0;
+    for(let pg=0;pg<old.length;pg++){
+      const marks=dates[pg];if(!marks)continue;
+      let changed=false,copy;
+      for(let j=0;j<32;j++){
+        let bits=old[pg]?.[j]??0;
+        while(bits){
+          const low=bits&-bits,bit=31-Math.clz32(low),local=j*32+bit,id=pg*1024+local;
+          const stamp=marks[local];
+          // Finer nuclei return first. Residual liquid and edge defects lower
+          // the nucleation barrier. Full distribution refills over 28--58 s.
+          const wait=28+30*noise(id,881);
+          if(stamp>=0 && time-stamp>=wait){
+            if(!changed){copy=new Int32Array(old[pg]);changed=true;}
+            copy[j]&=~low;copy[32+j]&=~low;
+            const l=id<layers[1].base?layers[0]:layers[1];
+            water+=l.mass[id-l.base];
+          }
+          bits^=low;
+        }
+      }
+      if(changed){if(pages===old)pages=old.slice();pages[pg]=copy;}
+    }
+    root.filmLedger=pages;
+    root.hazeCondensed=(root.hazeCondensed??0)+water;
+  }
   for(const l of layers)l.occupied=Uint8Array.from(l.mass,(_,i)=>l.data[4*i+3]);
   // Area-weighted coverage of the fine nuclei for the broad, forward-scattered
   // image of the lamp. Filtering over three cells suppresses grid shimmer on phones.
@@ -142,7 +177,7 @@ export function condensate(random,physics){
   for(let j=0;j<areas.length;j++)coverage[j]=areaByte(areas[j]);
   const scatter=new DataTexture(coverage,sw,sh,RedFormat);
   scatter.minFilter=scatter.magFilter=LinearFilter;scatter.needsUpdate=true;
-  const wake=opticalWake(),atlas=breathTile(),finger=fingerFilm(fine.nx,fine.ny,u0,h0,fine.pitch);
+  const prints=contactPrints(),wake=opticalWake(),atlas=breathTile(),finger=fingerFilm(fine.nx,fine.ny,u0,h0,fine.pitch);
   let uploaded=[],removed=0;
   const nucleusLayer=layers[1],precursors=[];
   function precursor(u,h,initialR,thresholdR){
@@ -154,7 +189,7 @@ export function condensate(random,physics){
   }
   function sync(states,wipe,time){
     finger.sync(wipe,time);
-    wake.sync(states);
+    wake.sync(states,time);prints.sync(states,time);
     const pages=states[0]?.filmLedger??[];
     const beads=states[0]?.filmBeads;
     if(beads!==residueUpload){
@@ -222,7 +257,7 @@ export function condensate(random,physics){
       // The painted wake preserves the optical grain on its shoulders.
       // The finger still clears those shoulders through its own pressure mask.
       const veil=mix(density,density.max(.195),path.restore);
-      colour=frost(chart,base,blur,atlas.tex,finger.tex,field,veil,warp);
+      colour=frost(chart,base,blur,atlas.tex,finger.tex,field,veil,warp,finger.strandMap);
       const micro=smallLens(q,dist.div(m.b.max(.025)),float(.13).add(aa.mul(.16)));
       colour=mix(colour,micro,covered.mul(.87));
     }
@@ -243,11 +278,11 @@ export function condensate(random,physics){
       .mul(path.y.smoothstep(1.18,1.62)).mul(n.smoothstep(.1,.46))
       .mul(texture(finger.tex,field).r.smoothstep(.03,.21).oneMinus());
     const clear=mix(base.mul(path.hollow.oneMinus()),smallLens(q,rad,.18),retained);
-    return mix(colour,clear,path.clear).add(path.light);
+    return prints.shade(mix(colour,clear,path.clear).add(path.light),chart);
   }
   function count(){
     return layers.reduce((a,l)=>a+l.occupied.reduce((v,x)=>v+(x?1:0),0),0);
   }
-  return {wake,collect,recedingFilm,sync,shader,precursor,count,removed:()=>removed};
+  return {recover,wake,collect,recedingFilm,sync,shader,precursor,count,removed:()=>removed};
 }
 

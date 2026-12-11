@@ -1,4 +1,4 @@
-import {DataTexture,RGBAFormat,LinearFilter,LinearMipmapLinearFilter,RepeatWrapping} from 'three/webgpu';
+import {DataTexture,RGBAFormat,RedFormat,LinearFilter,LinearMipmapLinearFilter,RepeatWrapping} from 'three/webgpu';
 import {float,mix,texture,vec2,vec3} from 'three/tsl';
 import {arcRadius,radius} from './tumbler.js';
 
@@ -78,8 +78,32 @@ export function fingerFilm(nx,ny,u0,h0,pitch){
   const bytes=new Uint8Array(nx*ny*4),tex=new DataTexture(bytes,nx,ny,RGBAFormat);
   tex.magFilter=tex.minFilter=LinearFilter;tex.needsUpdate=true;
   const stored=new Uint8Array(nx*ny*4),dates=new Float32Array(nx*ny);
-  const partialDates=new Float32Array(nx*ny);
-  let cursor=0,last=-1,travel=0;
+  const partialDates=new Float32Array(nx*ny),storedStrokes=new Int32Array(nx*ny),partialStrokes=new Int32Array(nx*ny);
+  const strands=new Uint8Array(nx*ny),storedStrands=new Uint8Array(nx*ny);
+  const strandMap=new DataTexture(strands,nx,ny,RedFormat);
+  strandMap.magFilter=strandMap.minFilter=LinearFilter;strandMap.needsUpdate=true;
+  const cursors=[0,0],travels=[0,0],offsets=[0,0];let last=-1,xMin=nx,xMax=-1,yMin=ny,yMax=-1;
+  function hash(i){
+    let x=Math.imul(i^0x45d9f3b,0x45d9f3b);x=Math.imul(x^(x>>>16),0x45d9f3b);
+    return ((x^(x>>>16))>>>0)/4294967296;
+  }
+  function filament(path,cross,stroke){
+    const lane=Math.floor(cross*13),centre=lane+.18+.64*hash(lane+stroke*793);
+    const width=.13+.18*hash(lane*37+stroke*1723);
+    const across=Math.max(0,1-Math.abs(cross*13-centre)/width);
+    if(!across)return 0;
+    // Independent strand lengths and strengths. Arc distance is continuous
+    // through input samples and coalesced packets; there is no stamp period.
+    const distance=path/(.7+3.7*hash(lane*89+stroke*1297));
+    const section=Math.floor(distance),f=distance-section,e=f*f*(3-2*f);
+    const a=hash(lane*43+section*193+stroke*2029),b=hash(lane*43+(section+1)*193+stroke*2029);
+    const along=Math.max(0,(a*(1-e)+b*e-.18)/.82);
+    return across*across*(3-2*across)*along*(.22+.78*hash(lane*73+stroke*947));
+  }
+  function clearFraction(age,edge){
+    const refill=Math.max(0,Math.min(1,(age-(5+8*(1-Math.min(1,edge))))/45));
+    return 1-refill*refill*(3-2*refill);
+  }
   function imprint(dst,a,b,f,r,start){
     const scale=radius((a.h+b.h)*.5)/arcRadius;
     const x=(a.u-u0)/pitch-.5,y=(a.h-h0)/pitch-.5;
@@ -91,6 +115,7 @@ export function fingerFilm(nx,ny,u0,h0,pitch){
     const x1=Math.min(nx-1,Math.ceil(x+(Math.max(0,dx)+reach)/scale));
     const y0=Math.max(0,Math.floor(y+Math.min(0,dy)-reach));
     const y1=Math.min(ny-1,Math.ceil(y+Math.max(0,dy)+reach));
+    xMin=Math.min(xMin,x0);xMax=Math.max(xMax,x1);yMin=Math.min(yMin,y0);yMax=Math.max(yMax,y1);
     const slide=Math.min(1,speed/.58);
     for(let j=y0;j<=y1;j++)for(let i=x0;i<=x1;i++){
       const px=(i-x)*scale,py=j-y;
@@ -101,7 +126,7 @@ export function fingerFilm(nx,ny,u0,h0,pitch){
       // asymmetric footprints. Distance along the arc continues past the
       // closest endpoint, so ridges never wrap around the fingertip.
       const path=(start+s)/pad;
-      const load=.66+.145*slide+.135*Math.min(1,path/1.8)
+      const load=(.78-.13*slide+.135*Math.min(1,path/1.8))*((a.pressure??.5)*.25+.875)
         +.047*Math.sin(2.4*path+.4)+.024*Math.sin(path*4.3);
       const cross=side/pad,tip=(along-s)/pad;
       const normal=(cross-.046*Math.sin(1.56*path)-.14*tip);
@@ -110,37 +135,66 @@ export function fingerFilm(nx,ny,u0,h0,pitch){
       // of the film. Keep the lighter fringe inside the wet footprint.
       const swept=Math.sqrt(cross*cross+tip*tip);
       const strength=Math.round(255*Math.max(1-d/1.35,(1.26-swept)*.5));
-      if(strength<=dst[4*k])continue;
-      dst[4*k]=strength;
+      const ownership=dst===stored?storedStrokes:partialStrokes;
+      const oldTime=(dst===stored?dates:partialDates)[k];
+      const stamp=a.t+(b.t-a.t)*t;
+      const oldEdge=Math.abs((dst[4*k+1]-127.5)/89);
+      const cleared=dst[4*k]*clearFraction(Math.max(0,stamp-oldTime),oldEdge);
+      // Weak fringes cannot replace an earlier cleared contact. A genuine
+      // centre pass may redistribute its film and renew its local age,
+      // while preserving the clearance already present at this instant.
+      const revisiting=a.t-oldTime>.35 && along>=0 && along<=length*f && swept<.8;
+      if(strength<=0 || (!revisiting && strength<cleared) ||
+        (ownership[k]===a.stroke+1 && !revisiting && strength===cleared))continue;
+      ownership[k]=a.stroke+1;
+      (dst===stored?storedStrands:strands)[k]=Math.round(255*filament((start+along)/pad,cross,a.stroke));
+      dst[4*k]=Math.round(Math.max(strength,cleared));
       dst[4*k+1]=Math.max(0,Math.min(255,Math.round(127.5+cross*89)));
       dst[4*k+3]=Math.max(0,Math.min(255,Math.round(127+tip*106)));
-      (dst===stored?dates:partialDates)[k]=a.t+(b.t-a.t)*t;
+      (dst===stored?dates:partialDates)[k]=stamp;
     }
     return start+length;
   }
   function sync(stroke,time){
-    const {segments,pad}=stroke;
-    if(!segments.length||time===last)return;
-    if(time<last){stored.fill(0);cursor=0;travel=0;}
-    if(time<segments[0].a.t && last<segments[0].a.t){last=time;return;}
-    if(time>=last && cursor===segments.length && last>segments.at(-1).b.t+2)return;
-    while(cursor<segments.length && segments[cursor].b.t<=time){
-      const {a,b}=segments[cursor++];
-      travel=imprint(stored,a,b,1,pad,segments[cursor-2]?.b===a?travel:0);
+    const {streams,pad}=stroke;
+    if(time===last || !stroke.count)return;
+    // Trimming expired events does not invalidate paint in this fixed-size atlas.
+    // Move the read cursors by the number of retired entries instead of
+    // replaying ninety seconds of pointer samples on every subsequent move.
+    for(const [i,list] of streams.entries()){
+      const retired=(list.offset??0)-offsets[i];
+      if(retired>0)cursors[i]=Math.max(0,cursors[i]-retired);
+      offsets[i]=list.offset??0;
     }
-    bytes.set(stored);
-    const seg=segments[cursor];
-    if(seg && time>seg.a.t)imprint(bytes,seg.a,seg.b,(time-seg.a.t)/(seg.b.t-seg.a.t),pad,segments[cursor-1]?.b===seg.a?travel:0);
-    for(let k=0;k<dates.length;k++)if(bytes[4*k]){
-      const stamp=bytes[4*k]>stored[4*k]?partialDates[k]:dates[k];
-      bytes[4*k+2]=Math.min(255,Math.round(128*(time-stamp)));
+    if(time<last){stored.fill(0);bytes.fill(0);storedStrands.fill(0);strands.fill(0);storedStrokes.fill(0);cursors.fill(0);travels.fill(0);tex.needsUpdate=true;strandMap.needsUpdate=true;}
+    const active=streams.some((list,i)=>list.length && time>=list[0].a.t &&
+      (cursors[i]<list.length || last<=list.at(-1).b.t+65));
+    if(!active){last=time;return;}
+    const partial=[];
+    for(const [i,list] of streams.entries()){
+      while(cursors[i]<list.length && list[cursors[i]].b.t<=time){
+        const {a,b}=list[cursors[i]++];
+        const connected=list[cursors[i]-2]?.b.stroke===a.stroke;
+        travels[i]=imprint(stored,a,b,1,pad,connected?travels[i]:0);
+      }
+      const seg=list[cursors[i]];
+      if(seg && time>seg.a.t)partial.push([seg,travels[i]]);
     }
-    last=time;tex.needsUpdate=true;
+    bytes.set(stored);strands.set(storedStrands);partialDates.set(dates);partialStrokes.set(storedStrokes);
+    for(const [{a,b},travel] of partial)imprint(bytes,a,b,(time-a.t)/(b.t-a.t),pad,travel);
+    for(let y=yMin;y<=yMax;y++)for(let k=y*nx+xMin;k<=y*nx+xMax;k++)if(bytes[4*k]){
+      const stamp=partialDates[k];
+      const age=Math.max(0,time-stamp);
+      const edge=Math.abs((bytes[4*k+1]-127.5)/89);
+      bytes[4*k]=Math.round(bytes[4*k]*clearFraction(age,edge));
+      bytes[4*k+2]=Math.min(255,Math.round(128*age));
+    }
+    last=time;tex.needsUpdate=true;strandMap.needsUpdate=true;
   }
-  return {tex,sync};
+  return {tex,strandMap,sync};
 }
 
-export function frost(chart,base,blur,tile,film,field,density,foot){
+export function frost(chart,base,blur,tile,film,field,density,foot,strandMap){
   const bend=vec2(chart.y.mul(7).add(chart.x.mul(4.7)).sin(),chart.x.mul(8.6).sub(chart.y.mul(6.1)).sin());
   const uv=chart.mul(18/(1024*.0094)).add(bend.mul(.013));
   const u=chart.x,h=chart.y;
@@ -184,11 +238,8 @@ export function frost(chart,base,blur,tile,film,field,density,foot){
   const gap=edge.sub(.395);
   const bank=gap.div(.084).pow2().negate().exp();
   const line=gap.div(.022).pow2().negate().exp();
-  // Fixed ridges on the moving pad follow signed transverse position.
-  // Thin slivers survive the lift. A ridge fades where pressure changes.
-  const strand=texture(tile,vec2(u.mul(.017).add(h.mul(.012)),cross.mul(.135).add(warp.x.mul(.002)))).bias(-.48);
-  const ridges=strand.g.mul(.16).add(strand.a.mul(.018)).mul(wetting.r).mul(wetting.a.mul(2.1).add(.18));
-  const deposit=cross.abs().mul(.79).add(tip.abs().mul(.74)).add(.2);
+  const ridges=texture(strandMap,field).r.mul(.058);
+  const deposit=cross.abs().mul(.57).add(tip.abs().mul(.53)).add(.49);
   const lens=pickup.g.mul(1.43).add(sample.g.mul(.89)).sub(pickup.b.mul(.20));
   const water=bank.mul(lens).add(line.mul(wetting.g.smoothstep(.11,.31)).mul(.72));
   const trace=ridges.mul(deposit).add(water).mul(stroke.b.mul(-.39).add(1)).mul(pad.smoothstep(.25,.39));

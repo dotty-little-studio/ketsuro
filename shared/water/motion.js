@@ -25,7 +25,7 @@ export function waterPhysics({metres,gravity=9.81,gravityDirection=[0,-1,0],scen
   const realAcceleration=metres/k**2;
 
   function initialState(d){
-    return {seat:d,main:d.volume,feed:d.feedVolume??0,flow:d.flow??0,marks:[],events:[],hit:null,stage:d.promoteVolume?'nucleus':d.hanging?'pendant':'pinned',age:0,slide:0,edge:null,
+    return {seat:d,main:d.volume,feed:d.feedVolume??0,flow:d.flow??0,marks:[],events:[],hit:null,stage:d.dormant?'gone':d.promoteVolume?'nucleus':d.hanging?'pendant':'pinned',age:0,slide:0,edge:null,
       prev:V(),vel:V(),acc:V(),axis:down.clone(),axisRate:V(),from:V(),speed:V(),residue:0,
       receiver:null,contact:null,deposits:[],impact:0,unload:-Infinity,primed:0,slideStart:null,looseAt:null,peak:0};
   }
@@ -36,7 +36,7 @@ export function waterPhysics({metres,gravity=9.81,gravityDirection=[0,-1,0],scen
 
   // All solver coordinates are scene units. The material and constitutive laws
   // use SI units. Only this boundary converts presentation time to physical time.
-  function waterMotion(drops,{surfaces,prepareSeeds,anchor,collide,applyLoad=()=>{},lowest,end,shakeAt=()=>false,shutter=false,inputTime,surfaceStep,collectFilm,joinSite}){
+  function waterMotion(drops,{surfaces,prepareSeeds,anchor,collide,applyLoad=()=>{},lowest,end,shakeAt=()=>false,shutter=false,inputTime,surfaceStep,collectFilm,joinSite,checkpointWindow=Infinity}){
     const foot=V(),support=V(),n=V(),move=V(),accel=V(),eff=V(),tangent=V(),worldEdge=V(),dir=V(),trial=V();
     const snapshots=new Map(), recent=[];
     let states=drops.map(initialState),tick=0,live=false,lastReal=0,now=0;
@@ -260,6 +260,9 @@ export function waterPhysics({metres,gravity=9.81,gravityDirection=[0,-1,0],scen
           if(s.main<d.promoteVolume)continue;
           s.stage='pinned';s.events=[...s.events,{t:time,type:'promotion',receiver:d.kind,volume:s.main*1e9}];
         }
+        // A host can hold a cap on the current integration tick. Collision
+        // resolution still runs, so neighbouring contacts can coalesce.
+        if(s.gripThrough===time)continue;
         if(s.stage==='landed'){
           if(!materialFor(s.receiver).mobile){
             if(impactAt(s.hit,s.age).settled)s.stage=materialFor(s.receiver).retainsFilm?'wicked':'absorbed';
@@ -440,7 +443,7 @@ export function waterPhysics({metres,gravity=9.81,gravityDirection=[0,-1,0],scen
             if(last?.edge===s.edge && Math.abs(width-last.radius)<=.025*last.radius){
               s.trails=[...tracks.slice(0,-1),{...last,lo:Math.min(last.lo,s.slide),hi:Math.max(last.hi,s.slide)}];
             }else{
-              s.trails=[...tracks,{site:d,edge:s.edge,lo:Math.min(priorFraction,s.slide),hi:Math.max(priorFraction,s.slide),radius:width}];
+              s.trails=[...tracks,{site:d,edge:s.edge,lo:Math.min(priorFraction,s.slide),hi:Math.max(priorFraction,s.slide),radius:width,...(Number.isFinite(checkpointWindow)?{time}:{} )}];
               if(last?.edge!==s.edge)s.events=[...s.events,{t:time,type:'trail',receiver:d.kind,volume:s.main*1e9}];
             }
           }
@@ -472,7 +475,8 @@ export function waterPhysics({metres,gravity=9.81,gravityDirection=[0,-1,0],scen
     function seek(clock,poseAt){
       const goal=Math.floor(clamp(clock,0,end)*ticksPerSecond+1e-7);
       if(goal<tick || (goal-tick>ticksPerSecond && snapshots.has(Math.floor(goal/ticksPerSecond)))){
-        const key=Math.floor(goal/ticksPerSecond);
+        const wanted=Math.floor(goal/ticksPerSecond);
+        const key=snapshots.has(wanted)?wanted:Math.max(...Array.from(snapshots.keys()).filter(k=>k<=wanted));
         tick=key*ticksPerSecond;
         let saved=snapshots.get(key);
         // Overlapping shutters at high refresh rates can rewind a few solver
@@ -486,7 +490,13 @@ export function waterPhysics({metres,gravity=9.81,gravityDirection=[0,-1,0],scen
         // The virtual hand crosses the live shake threshold near each pull's crest.
         const shake=shakeAt(tick,ticksPerSecond)||replayShakes.has(tick);
         poseAt(time);step(time,dt,shake,poseAt);
-        if(tick%ticksPerSecond===0)snapshots.set(tick/ticksPerSecond,clone());
+        if(tick%ticksPerSecond===0){
+          snapshots.set(tick/ticksPerSecond,clone());
+          if(Number.isFinite(checkpointWindow)){
+            const expired=tick/ticksPerSecond-Math.ceil(checkpointWindow)-1;
+            if(expired>0)snapshots.delete(expired);
+          }
+        }
         else if(shutter&&tick%8===0&&goal-tick<24)recent[(tick/8)%4]={tick,states:clone()};
       }
       now=clamp(clock,0,end);

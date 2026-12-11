@@ -1,5 +1,5 @@
 import {DataTexture, Float32BufferAttribute, FloatType, NearestFilter, RGBAFormat} from 'three/webgpu';
-import {int,ivec2,mix,textureLoad,vertexIndex} from 'three/tsl';
+import {int,ivec2,vec3,mix,textureLoad,vertexIndex} from 'three/tsl';
 import {metres} from './tumbler.js';
 
 // Pre-frame history is a fit. Each prominent seed carries the direction
@@ -190,13 +190,15 @@ export function pinnedGlass(drops,physics,wetting){
       }
     }
   }
-  function sync(states){
+  function sync(states,time){
     const a=weights.image.data;
     for(const s of states){
       const i=s.seat.id;
       // A moving finger pulls the footprint away from its original defects.
       // On coalescence the shared two-footprint model owns the whole shape.
       const motion=s.pushed&&s.contact?s.contact.at.distanceTo(s.seat.at)/radius(s.main||s.seat.volume):0;
+      a[i*4+1]=s.gripX??0;a[i*4+2]=s.gripY??0;
+      a[i*4+3]=(s.gripStretch??0)*Math.exp(-Math.max(0,time-(s.gripTime??0))/.085);
       a[i*4]=s.stage==='pinned'&&!s.join?gain[i]*(1-smooth(motion)):0;
     }
     // Growth advances the previously pinned rear arc just before the two
@@ -209,10 +211,16 @@ export function pinnedGlass(drops,physics,wetting){
     weights.needsUpdate=true;
   }
   function pinnedCap({id,cap,capN}){
-    const j=int(id),w=textureLoad(weights,ivec2(j,0)).r;
+    const j=int(id),weight=textureLoad(weights,ivec2(j,0)),w=weight.r;
     const address=ivec2(int(vertexIndex),j.mul(2));
     const p=textureLoad(mesh,address).xyz,n=textureLoad(mesh,address.add(ivec2(0,1))).xyz;
-    return {cap:mix(cap,p,w),capN:w.greaterThan(0).select(mix(capN,n,w).normalize(),capN)};
+    const point=mix(cap,p,w),normal=w.greaterThan(0).select(mix(capN,n,w).normalize(),capN);
+    const ax=weight.gb,stretch=weight.a.add(1);
+    // Stretch along finger travel, lowering the cap to conserve its volume.
+    const along=ax.mul(point.xy.dot(ax)).mul(weight.a);
+    const tilted=ax.mul(normal.xy.dot(ax)).mul(stretch.reciprocal().sub(1));
+    return {cap:weight.a.greaterThan(.0001).select(vec3(point.xy.add(along),point.z.add(1).div(stretch).sub(1)),point),
+      capN:weight.a.greaterThan(.0001).select(vec3(normal.xy.add(tilted),normal.z.mul(stretch)).normalize(),normal)};
   }
   return {bake,sync,pinnedCap};
 }

@@ -12,8 +12,10 @@ Condensation on a cold glass of barley tea, close up: 36 mm of the glass wall, a
 
 ## How to play
 
-- **Drag** (mouse) or **run a finger** over the glass to wipe the fog. Beads ahead of your finger are pushed along; when they touch, they merge, and a merged bead that is too heavy starts to run.
-- Leave it alone and it plays by itself: the first pair merges and runs at 2.7 s, a second pair at 15.6 s.
+- **Drag** (mouse) or **run a finger** over the glass to wipe the fog. Beads under your finger are taken up by it. Water pushed aside gathers along the edges of the band, and what the finger carried is left as a drop where you lift it; a heavy one runs.
+- A **tap** clears a small round spot and takes up the bead under it.
+- Wiped glass fogs over again, from the edges inward, in about half a minute to a minute.
+- Leave it alone and it plays by itself: the first pair merges and runs at 2.7 s, a second pair at 15.6 s. After that the glass keeps living: drops grow, join and run, for as long as the page is open.
 - **S** saves the current frame as a PNG. **R** records one loop as an MP4, in the browser.
 
 ### URL options
@@ -32,10 +34,10 @@ Condensation on a cold glass of barley tea, close up: 36 mm of the glass wall, a
 | | |
 | --- | --- |
 | Renderer | three.js r187 `WebGPURenderer`, shaders in TSL. Falls back to WebGL 2 when WebGPU is unavailable. |
-| Loop | The picture is a function of the clock alone: seek to any time, in any order, and you get the same frame. Videos are 20 s at 30 fps. |
+| Loop | Without touch, the picture is a function of the clock alone: seek to any time, in any order, and you get the same frame. Videos are 20 s at 30 fps; the live page keeps going past 20 s. |
 | Scene scale | The square shows 36 mm of glass; 1 mm is 30 px at 1080 px. The camera looks down 13.3°. Time runs at real speed. |
 | Fog | 208,137 microscopic drops on the GPU that hold the water, a carpet of 22,111 optical footprints per 9.6 mm tile that you see between the beads, and a few dozen large drops simulated one by one. |
-| Frame time | 5.0 ms median, 7.4 ms at the 90th percentile (1280 × 800, DPR 1, 595 GPU-fenced frames); 4.7 / 6.6 ms on a 390 × 844 phone-sized view at DPR 1.5. |
+| Frame time | 4.2 ms median, 5.6 ms at the 90th percentile (1280 × 800, DPR 1, 595 GPU-fenced frames); 4.1 / 5.3 ms on a 390 × 844 phone-sized view at DPR 1.5. While you wipe, the page keeps pace with a 60 Hz display, also after ten minutes. |
 | First frame | About 1.2 s on the published page. |
 | Download | About 1.7 MB before compression, most of it three.js. |
 
@@ -75,9 +77,18 @@ Condensation on a cold glass of barley tea, close up: 36 mm of the glass wall, a
 
 ### Wiping
 
-- The finger is a 6.19 mm pad. Water under it moves to the finger; beads beside or ahead of it are pushed. Contact, merging and running all use the same solver as the untouched glass.
-- The cleared band shows the tea clearly. Fine streaks run along the stroke, the band's width follows the finger's speed, and the wet glints on its banks fade by 39% over 2 s.
+- The finger is a 6.19 mm pad. A bead under it is taken up continuously, by contact time and by the distance the finger sweeps over it, not moved as a whole: 84% of the water goes to the finger and 16% stays on the glass (finger transfer from glass measured at 77–94% by Lee et al.; the split depends on wetting, Chen et al.).
+- Of the fog water it crosses, about 10% stays as a thin film streaked along the stroke, and a few percent is pushed into an uneven line of small drops along each edge. Larger film pockets drain downward as thin threads (0.22–1.71 mm/s, a gravity-driven film 8–23 µm thick).
+- When the finger lifts, 38% of what it carried is left as a drop, which joins and runs with the same solver as the untouched glass. Every microlitre is kept in one ledger: caps, film, finger and drainage balance to within 10⁻¹² µL.
+- A tap counts as at least 70 ms of contact, the low end of human taps, so even an instant click lifts water and leaves a wet footprint.
+- A new touch changes only what it touches. Earlier wiped places keep their clearing and their age.
 - When nobody touches, the touch adds exactly nothing, so the untouched picture stays a function of the clock alone.
+
+### Fogging again, and after 20 seconds
+
+- The glass is assumed at 5 °C, held by the ice, in 22 °C air at 65% relative humidity. Cleared sites renucleate after 5–13 s and the fog grows back over 28–58 s, starting at the edges of the band, as breath figures repopulate a cold plate (Stricker et al.).
+- After the first 20 s, vapour keeps feeding the drops while gravity drains them at the heel, so the glass never freezes and the water neither piles up nor runs dry. Over ten minutes the visible caps hold 15–20 µL.
+- The work stays bounded: solver checkpoints cover 4 s, pointer history 90 s, and at most 512 film pockets are kept. After ten minutes of wiping, frame times and memory are the same as after one.
 
 ### The room
 
@@ -99,6 +110,8 @@ The site at the root of this repository (`index.html`, `assets/`) is a copy of `
 days/ketsuro/     the piece: main.js (scene, timing and light in the beads), condensate.js (fog water),
                   breath.js (fog optics and wipe streaks), pinning.js (resting bead shapes),
                   wake.js (drawn trail), tumbler.js (glass), wipe.js (finger),
+                  contact-print.js (wet footprints and edge water),
+                  condensation-life.js (the glass after 20 s),
                   bake-room.py and room.webp (the room)
 shared/           the runtime shared by Dotty Daily pieces: clock and loop helpers, seeded random,
                   recording, and water/ (drops on moving surfaces, first made for Dotty Daily 01, Kokedama)
@@ -126,6 +139,8 @@ Dotty ([@dotty_yoso_neko](https://x.com/dotty_yoso_neko)). The concept art was d
 - Running drop shape: Le Grand, Daerr & Limat, J. Fluid Mech. 541 (2005) — https://doi.org/10.1017/S0022112005006105
 - Coalescence on a surface: Andrieu, Beysens, Nikolayev & Pomeau, J. Fluid Mech. 453 (2002) — https://doi.org/10.1017/S0022112001007121 ; Narhe, Beysens & Nikolayev, Langmuir 20 (2004) — https://doi.org/10.1021/la034991g ; Kapur & Gaskell, Phys. Rev. E 75 (2007) — https://doi.org/10.1103/PhysRevE.75.056315
 - Cleared trail width: Leonard & Vandewalle — https://arxiv.org/abs/2509.12736
+- Liquid transfer from glass to a finger: Lee et al. (2026) — https://doi.org/10.1049/bsb2.70026 ; Chen, Tang & Amirfazli, Soft Matter (2014) — https://doi.org/10.1039/C4SM00075G
+- Time to visible condensation on a cold surface: Mukherjee et al., Joule (2019) — https://doi.org/10.1016/j.joule.2019.03.004
 - Growth of condensing drops: Beysens & Knobler — https://doi.org/10.1103/PhysRevLett.57.1433 ; Bouillant, Snoeijer & Andreotti — https://doi.org/10.1103/PhysRevFluids.10.053605
 - Size distribution of breath figures: Stricker et al., Phys. Rev. Research 4 (2022) — https://doi.org/10.1103/PhysRevResearch.4.L012019
 - Light through drops on glass: Pollet & Pieters, Appl. Opt. 41 (2002) — https://doi.org/10.1364/AO.41.005122

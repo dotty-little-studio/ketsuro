@@ -5,6 +5,7 @@ import {metres,pitch,c,chart,glassSite,sideGeometry,anchor,bottom,arcRadius,radi
 import {condensate} from './condensate.js';
 import {pinnedGlass} from './pinning.js';
 import {wiping} from './wipe.js';
+import {condensationLife} from './condensation-life.js';
 
 const wetGlass={...glass,flowCaps:true,contactLineSpeed:12e-6,pickupVolumeRatio:3.7/21,segments:40};
 const physics=waterPhysics({metres,gravityDirection:[0,-c,-pitch],material:wetGlass});
@@ -183,6 +184,9 @@ run(async ctx=>{
   const optics=filmResolve(ctx,scene,display),field=condensate(ctx.random,physics);
   const amount=Math.max(0,Math.min(2,Number(ctx.set.dew??1)));
   const {drops,nuclei}=amount?seats(field,ctx.random,amount):{drops:[],nuclei:[]};
+  const originalCount=drops.length;
+  if(amount)for(let i=0;i<12;i++)drops.push({...glassSite(-2.6,2.2),id:drops.length,volume:0,dormant:true,mobility:.00078,trace:true});
+  const life=condensationLife(physics,field,originalCount);
   const encoded=texture(map,positionWorld.xy.div(4.2).add(.5)).rgb;
   const peak=encoded.r.max(encoded.g).max(encoded.b);
   const base=encoded.mul(float(.45).div(peak.oneMinus().max(.015)).max(1));
@@ -205,33 +209,47 @@ run(async ctx=>{
     revealPoint:[-3,4,8],sunColor:[1,.66,.24],revealColor:[.16,.09,.04],highlightColor:[.32,.20,.09],
     irradiance:9,nearDistance:.24,farDistance:.51,flowCaps:true,roomRadiance:roomLight,contactOptics:optical=>capLight(map,field.wake,optical)};
   let measured={};
-  const water=createWater(ctx,{physics,drops,camera,optics,light,anchor,collide:()=>null,lowest:()=>-1.65,end:Infinity,seedClearanceMetres:.0000005,staticSurface:true,shutterIntervals:4,
+  const suppliedCaps=drops.reduce((v,d)=>v+(d.volume+(d.feedVolume??0))*1e9,0);
+  const water=createWater(ctx,{physics,drops,camera,optics,light,anchor,collide:()=>null,lowest:()=>-1.65,end:Infinity,seedClearanceMetres:.0000005,staticSurface:true,shutterIntervals:4,checkpointWindow:4,
     joinSite(p,site){const {u,h}=chart(p.x,p.y);return {...site,...glassSite(u,h)};},
     surfaceStep(states,t,dt){
       if(t===0)for(const s of states){
-        const d=s.seat;if(s.stage!=='nucleus')field.collect(states,d.u,d.h,physics.capRadius(s.main)*.96,false,true);
+        const d=s.seat;if(s.stage!=='nucleus')field.collect(states,d.u,d.h,physics.capRadius(s.main)*.96,false,true,1,0,t);
       }
+      states[0].waterClock=t;life.step(states,t,dt);
       wipe.step(states,t,dt);
     },collectFilm(s,all,from,to){
       const d=s.contact??s.seat,r=physics.capRadius(s.main)/(s.flowStretch??1);
       const stretch=s.flowStretch??1,q=s.flowShape??0;
       const h=d.h+(bottom-d.h)*to,oldH=d.h+(bottom-d.h)*from;
-      return field.collect(all,d.u,h,r,false,false,stretch*stretch,q)
+      return field.collect(all,d.u,h,r,false,false,stretch*stretch,q,all[0].waterClock??0)
         +field.recedingFilm(all,d,h,oldH,r,stretch,q);
     },
     afterPose(states){
-      pins.sync(states);
+      pins.sync(states,ctx.clock);
       field.sync(states,wipe,ctx.clock);
       for(const [i,d] of nuclei.entries()){
         const s=states[d.id],site=s.contact??d;
         precursorNodes[i].value.set(site.u,site.h,s.stage==='nucleus'?physics.capRadius(s.main):0);
       }
-      measured={fingerPickup:states[0].fingerPickup??0};
+      const haze=Math.max(0,(states[0].fingerPickup??0)-(states[0].budget?.hazeRetained??0)*1e9);
+      const beads=states.reduce((v,s)=>v+(s.padLift??0)*1e9,0);
+      const film=states.reduce((v,s)=>v+(s.wetPrints??[]).reduce((sum,p)=>sum+p.volume*1e9,0),0);
+      const caps=states.reduce((v,s)=>v+s.main*1e9,0);
+      const feed=states.reduce((v,s)=>v+s.feed*1e9,0);
+      const swept=states.reduce((v,s)=>v+(s.filmVolume??0)*1e9,0);
+      const budget=states[0].budget??{};
+      const carried=Object.values(states[0].carried??{}).reduce((n,p)=>n+p.volume,0)*1e9;
+      const displaced=(states[0].surfaceLiquid??[]).reduce((n,p)=>n+p.volume,0)*1e9;
+      const error=caps+feed+beads+film+displaced+(budget.drained??0)*1e9-swept-suppliedCaps-(budget.condensed??0)*1e9-(budget.hazeRetained??0)*1e9;
+
+      measured={fingerPickup:haze+beads,fingerHaze:haze,fingerBeads:beads,contactFilm:film,
+        waterLedger:{unit:'microlitres',suppliedCaps,caps,feed,swept,finger:beads,retained:film+displaced,carried,drained:(budget.drained??0)*1e9,condensed:(budget.condensed??0)*1e9,hazeRetained:(budget.hazeRetained??0)*1e9,error},life:life.state(states),pointerSegments:wipe.count};
     }
   });
   if(water){pins.bake(water.mesh.geometry);scene.add(water.mesh);if(water.exposureMesh)scene.add(water.exposureMesh);wipe.attach(water);}
   const hazeCount=field.count();
-  return {scene,camera,update(){ctx.renderer.setRenderTarget(optics.plate);water?.update(ctx.clock);},
+  return {scene,camera,update(){ctx.renderer.setRenderTarget(optics.plate);water?.update(ctx.clock);wipe.compact(ctx.clock);},
     resize(w,h){
       const ratio=w/h;
       camera.top=Math.min(1.68,Math.max(1,1/ratio));camera.bottom=-camera.top;
@@ -239,7 +257,10 @@ run(async ctx=>{
       camera.left=centre-half;camera.right=centre+half;camera.updateProjectionMatrix();
       optics.resize(ctx.canvas.width,ctx.canvas.height);ctx.renderer.setRenderTarget(optics.plate);
     },
-    state(){return {dew:water?.state()??[],hazeCount,hazeLive:amount?hazeCount-field.removed():0,...measured,strokes:wipe.segments.length};}
+    state(){
+      const all=water?.state()??[],dew=all.filter(s=>s.id<originalCount||s.volume>0);
+      dew.bodies=all.bodies;
+      return {dew,hazeCount,hazeLive:amount?hazeCount-field.removed():0,...measured,strokes:wipe.count};}
   };
 },{loop:10,seed:14120,fps:30,background:'#21160e'});
 
